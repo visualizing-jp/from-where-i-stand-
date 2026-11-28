@@ -15,7 +15,21 @@
 
 計算はすべてブラウザの中で行います。選んだ地点を外部に送信しません。
 
-## 動かし方
+公開ページ：https://visualizing-jp.github.io/from-where-i-stand-/
+
+## 公開のしかた
+
+GitHub Pages で、`gh-pages` ブランチの内容を公開しています。`gh-pages` には `site/` の中身だけを置きます。
+
+`main` を更新しただけでは、公開ページは変わりません。`site/` を変えたら、リポジトリのルートで次を実行します。
+
+```
+sh scripts/deploy_pages.sh
+```
+
+いまの `main` の `site/` が `gh-pages` に置かれ、1分ほどで公開ページに反映されます。
+
+## 手元での動かし方
 
 静的ファイルだけで動きます。`site/` をWebサーバーで配信してください。
 
