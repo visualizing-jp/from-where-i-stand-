@@ -28,6 +28,7 @@
   --land-block-hover: #cfcfc9;
   --block-line: #ffffff;
   --label-ink: #8d8d86;
+  --place-ink: #3b4550;            /* 江東区の地名（町名・町丁目名）。明るい灰色の面の上でも読める濃い灰色 */
 
   /* 施設の点・棒（緑）＝データ */
   --green: #2f9e5b;
@@ -248,6 +249,23 @@ kbd {
 }
 .minutes button { min-width: 3.6em; font-weight: 700; }
 
+/* 町丁目のドロップダウン（用意した地点のボタンの後ろ。文字は 16px 以上） */
+.subj-bar select {
+  flex: 0 0 auto;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 2px 8px;
+  min-height: 36px;
+  max-width: 100%;
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+.subj-bar select:hover { background: var(--hover-bg); }
+.subj-bar select.is-chosen { border-color: var(--ink); border-width: 2px; font-weight: 700; }
+
 /* ---------- 地図 ---------- */
 
 .map {
@@ -294,6 +312,23 @@ kbd {
   stroke-linejoin: round;
   pointer-events: none;
 }
+
+/* 江東区の地名：画面上で 14px。font-size と stroke-width は、拡大しても画面上の大きさが変わらないよう app.js が 1/k 倍の値を属性で設定する（CSS には書かない）。クリックやカーソルを妨げない */
+.place-label {
+  fill: var(--place-ink);
+  font-weight: 500;
+  font-family: var(--font);
+  text-anchor: middle;
+  dominant-baseline: central;
+  stroke: var(--halo);
+  paint-order: stroke;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#layer-places { pointer-events: none; }
+.place-measure { visibility: hidden; }
 
 .chome {
   fill: var(--land-block);
@@ -398,8 +433,15 @@ kbd {
   font-weight: 700;
   line-height: 1;
 }
-.zoom-ctl button:last-child { font-size: 16px; }
+.zoom-ctl #zoom-reset, .zoom-ctl #labels-toggle { font-size: 16px; }
 .zoom-ctl button:hover:not(:disabled) { background: var(--hover-bg); }
+/* 「地名」：表示しているときは濃い色（aria-pressed = true） */
+.zoom-ctl button[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.zoom-ctl button[aria-pressed="true"]:hover { background: var(--ink-2); }
 
 /* 主観視点で地点がまだ選ばれていないとき、地図の中央に出す案内 */
 .map-guide {

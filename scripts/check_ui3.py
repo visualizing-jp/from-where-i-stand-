@@ -1,4 +1,4 @@
-"""画面仕様 v0.2（notes/ui-spec.md）の確認。site/ を http://127.0.0.1:8765/ で配信している前提。
+"""画面仕様 v0.2（notes/ui-spec.md。地名と町丁目のドロップダウンを含む）の確認。site/ を http://127.0.0.1:8765/ で配信している前提。
 
   cd site && python3 -I -m http.server 8765
   python3 -I scripts/check_ui3.py
@@ -9,6 +9,10 @@
 人口基準の重みは gridReach.weight、面積基準は gridReach.ok）。
 区内全体との比較の図は、描いた面の値（data-values と、パスの y 座標から読み戻した高さ）の合計が REF の below / equal と
 一致することを確かめる。
+
+地名（地図の上の文字）：表示中の文字の外接矩形（getBoundingClientRect）どうし、および周辺の区名・「ある住所」のラベルとが
+交差しないこと、画面上 14px のまま拡大・縮小で変わらないこと、「地名」ボタンと L キーの切り替え、クリックとホバーを妨げないことを確かめる。
+町丁目のドロップダウン：155 件、選ぶと代表点（blocks.geojson の cx, cy）が地点になり、見出しの数字が REF と一致すること。
 """
 import json
 import math
@@ -19,7 +23,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
 BASE = "http://127.0.0.1:8765/"
-SHOTS = ROOT + "notes/shots4/"
+SHOTS = ROOT + "notes/shots5/"
 os.makedirs(SHOTS, exist_ok=True)
 issues = []
 checks = []
@@ -243,6 +247,41 @@ FONTS = """() => {
 }"""
 
 
+# 地名：表示中の地名・周辺の区名・「ある住所」のラベル・左上のボタンの、画面上の矩形と文字の大きさ
+PLACES = """() => {
+  const map = document.getElementById('map').getBoundingClientRect();
+  const R = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+  const shown = [...document.querySelectorAll('#layer-places text')].filter((e) => e.getAttribute('display') !== 'none').map((e) => {
+    const cs = getComputedStyle(e);
+    return Object.assign({ name: e.textContent, kind: e.classList.contains('place-town') ? 'town' : 'chome', pop: e.__data__.pop,
+      fs: parseFloat(cs.fontSize), fill: cs.fill, stroke: cs.stroke, pe: cs.pointerEvents, sw: parseFloat(cs.strokeWidth) }, R(e));
+  });
+  const nbAll = [...document.querySelectorAll('#layer-labels text.neighbor-label')];
+  const nbShown = nbAll.filter((e) => e.getAttribute('display') !== 'none')
+    .map((e) => Object.assign({ name: e.textContent }, R(e)))
+    .filter((r) => r.r > map.left && r.l < map.right && r.b > map.top && r.t < map.bottom);
+  const mk = document.querySelector('.marker');
+  const marker = mk && mk.getAttribute('display') !== 'none' ? R(mk.querySelector('.marker-label')) : null;
+  return { k: KotoApp.getK(), map: { l: map.left, t: map.top, r: map.right, b: map.bottom }, shown, nb: nbShown,
+           nbAllNames: nbAll.map((e) => e.textContent), marker, ui: [...document.querySelectorAll('.zoom-ctl button')].map(R),
+           stats: KotoApp.placeStats(), layerOrder: [...document.getElementById('zoom-root').children].map((g) => g.id) };
+}"""
+
+# 重なりのために出さなかった地名を、いったん出して矩形を測る（測ったら元に戻す）
+HIDDEN_OVERLAP = """() => {
+  const st = KotoApp.placeStats();
+  const names = new Set(st.overlap);
+  const out = [];
+  for (const e of document.querySelectorAll('#layer-places text.place-' + st.mode)) {
+    if (!names.has(e.textContent) || e.getAttribute('display') !== 'none') continue;
+    e.removeAttribute('display');
+    const r = e.getBoundingClientRect();
+    e.setAttribute('display', 'none');
+    out.push({ name: e.textContent, pop: e.__data__.pop, l: r.left, t: r.top, r: r.right, b: r.bottom });
+  }
+  return out;
+}"""
+
 # ---------------------------------------------------------------- 期待値（仕様の書き方を、アプリとは別に書いたもの）
 
 def pct_text(share):
@@ -275,6 +314,41 @@ def lum(c):
     return (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255
 
 
+# ---------------------------------------------------------------- 地名・ドロップダウンの確認に使う、アプリとは別の書き方
+
+def load_blocks():
+    with open(ROOT + "site/data/blocks.geojson", encoding="utf-8") as fp:
+        return [f["properties"] for f in json.load(fp)["features"]]
+
+
+BLOCKS = load_blocks()
+BLOCK_NAMES = [b["name"] for b in BLOCKS]
+
+
+def town_of(name):
+    return re.sub(r"[〇一二三四五六七八九十]+丁目$", "", name)
+
+
+TOWN_NAMES = []
+for _n in BLOCK_NAMES:
+    if town_of(_n) not in TOWN_NAMES:
+        TOWN_NAMES.append(town_of(_n))
+BLOCK_BY_NAME = {b["name"]: b for b in BLOCKS}
+
+
+M_PER_DEG_LON = 111320 * math.cos(35.65 * math.pi / 180)    # notes/data-contract.md の式
+M_PER_DEG_LAT = 110940
+
+
+def hit(a, b):
+    """外接矩形どうしが交差するか（辺が接するだけは交差としない）"""
+    return a["l"] < b["r"] and b["l"] < a["r"] and a["t"] < b["b"] and b["t"] < a["b"]
+
+
+def grow(r, d):
+    return {"l": r["l"] - d, "t": r["t"] - d, "r": r["r"] + d, "b": r["b"] + d}
+
+
 # ---------------------------------------------------------------- 共通の準備
 
 def open_page(p, w, h, tag, reduced="no-preference"):
@@ -293,6 +367,110 @@ def open_page(p, w, h, tag, reduced="no-preference"):
     page.wait_for_selector("#layer-facilities circle")
     page.wait_for_function("KotoApp.walk.gridStatus === 'ready'", timeout=30000)
     return b, page, reqs
+
+
+
+# ---------------------------------------------------------------- 地名の確認
+
+def place_basic(page, tag, label, expect_mode, mobile=False, allow_empty=False):
+    """いま表示している地名の共通の確認。結果（PLACES の値）を返す。
+    出す種類（町名 | 町丁目名）、名前が実在すること、外接矩形が重ならないこと、画面上 14px、見た目、地図の中に収まること。"""
+    pl = page.evaluate(PLACES)
+    st = pl["stats"]
+    names = [x["name"] for x in pl["shown"]]
+    valid = set(TOWN_NAMES) if expect_mode == "town" else set(BLOCK_NAMES)
+    ok(f"{tag} {label}：倍率 {pl['k']:.2f}（切り替え {st['switchK']:.2f}）で、{'町名' if expect_mode == 'town' else '町丁目名'}を出す",
+       st["mode"] == expect_mode and all(x["kind"] == expect_mode for x in pl["shown"]) and (pl["k"] >= st["switchK"]) == (expect_mode == "chome"),
+       (st["mode"], pl["k"], st["switchK"]))
+    ok(f"{tag} {label}：表示した名前はすべて実在する{'町名（45 種類）' if expect_mode == 'town' else '町丁目名（155 件）'}で、重複がない",
+       (names or allow_empty) and set(names) <= valid and len(set(names)) == len(names), names)
+    # 外接矩形どうしの交差（表示中の地名どうし、周辺の区名、「ある住所」のラベル）
+    boxes = [(x["name"], x) for x in pl["shown"]] + [("区名:" + x["name"], x) for x in pl["nb"]]
+    if pl["marker"]:
+        boxes.append(("ある住所", pl["marker"]))
+    inter = [(a[0], b[0]) for i, a in enumerate(boxes) for b in boxes[i + 1:] if hit(a[1], b[1])]
+    ok(f"{tag} {label}：表示中の文字（地名 {len(pl['shown'])}、区名 {len(pl['nb'])}" + ("、ある住所" if pl["marker"] else "") + "）の外接矩形どうしが交差しない", not inter, inter)
+    m = pl["map"]
+    outside = [x["name"] for x in pl["shown"] if x["l"] < m["l"] - 0.5 or x["r"] > m["r"] + 0.5 or x["t"] < m["t"] - 0.5 or x["b"] > m["b"] + 0.5]
+    ok(f"{tag} {label}：地名は地図の中に収まり、端で切れない", not outside, outside)
+    under_btn = [x["name"] for x in pl["shown"] if any(hit(x, u) for u in pl["ui"])]
+    ok(f"{tag} {label}：地名が左上のボタンの下に隠れない", not under_btn, under_btn)
+    # 文字の大きさ：画面上 14px（font-size × 倍率）、縁取りは画面上 3px、濃い灰色、白い縁取り
+    bad_fs = [(x["name"], x["fs"] * pl["k"]) for x in pl["shown"] if abs(x["fs"] * pl["k"] - 14) > 0.02]
+    ok(f"{tag} {label}：地名の文字は画面上で 14px（font-size × 倍率 = 14）", not bad_fs, bad_fs[:3])
+    hs = sorted(set(round(x["b"] - x["t"]) for x in pl["shown"]))
+    ok(f"{tag} {label}：描かれた文字の高さが 14px の文字の大きさ（{hs}px）", all(18 <= h <= 22 for h in hs), hs)
+    bad_look = [x["name"] for x in pl["shown"] if x["pe"] != "none" or x["stroke"] != "rgb(255, 255, 255)" or lum(rgb(x["fill"])) > 0.35 or abs(x["sw"] * pl["k"] - 3) > 0.05]
+    ok(f"{tag} {label}：濃い灰色の文字、白い縁取り、pointer-events: none", not bad_look, bad_look[:3])
+    # 重なりのために出さなかった地名：人口の多い（または固定の）文字と重なっている
+    hid = page.evaluate(HIDDEN_OVERLAP)
+    unexplained = []
+    for h in hid:
+        box = grow(h, 8)      # アプリは、文字の外接矩形に余白（2px + 縁取り 1.5px）を足した矩形で判定する。両側の余白を合わせて 7px 余り
+        blockers = [x for x in pl["shown"] if x["pop"] >= h["pop"] and hit(box, x)] + [x for x in pl["nb"] if hit(box, x)] + ([pl["marker"]] if pl["marker"] and hit(box, pl["marker"]) else []) + [u for u in pl["ui"] if hit(box, u)]
+        if not blockers:
+            unexplained.append(h["name"])
+    ok(f"{tag} {label}：重なりのために出さなかった {len(hid)} 件は、人口が同じか多い文字（または区名・ある住所・左上のボタン）と重なっている", not unexplained and len(hid) == len(st["overlap"]), unexplained)
+    print(f"PLACESTAT {tag} {label}: mode={st['mode']} k={pl['k']:.2f} total={st['total']} shown={len(st['shown'])} overlap={len(st['overlap'])} edge={len(st['edge'])} outside={len(st['outside'])}")
+    return pl
+
+
+def place_click_hover(page, tag, label):
+    """地名を表示していても、地図のクリックで地点を選べる。施設の点・町丁目へのカーソルの重ね（ツールチップ）を妨げない。"""
+    pl = page.evaluate(PLACES)
+    # 地名の矩形の中で、地名以外（町丁目の面など）が見える位置をクリックする
+    target = page.evaluate("""(boxes) => {
+      for (const b of boxes) {
+        for (let fy = 0.3; fy <= 0.71; fy += 0.2) for (let fx = 0.2; fx <= 0.81; fx += 0.2) {
+          const x = b.l + (b.r - b.l) * fx, y = b.t + (b.b - b.t) * fy;
+          const e = document.elementFromPoint(x, y);
+          if (e && e.tagName === 'path' && e.classList.contains('chome')) return { x, y, name: b.name };
+        }
+      }
+      return null; }""", pl["shown"])
+    if not target:
+        ok(f"{tag} {label}：地名の上をクリックして確かめる位置がある", False)
+        return
+    before = page.evaluate("JSON.stringify(KotoApp.state.point)")
+    # クリックする前に、クリックした位置の経緯度と、画面上 1px が何 m かを求めておく
+    # （俯瞰視点でクリックすると操作の帯が出て地図の大きさが変わり、投影が作り直されるので、クリックのあとでは測れない）
+    clicked = page.evaluate("""([x, y]) => { const m = document.getElementById('map-svg').getBoundingClientRect(); const t = KotoApp.getTransform(), P = KotoApp.getProjection();
+      const ll = P.invert([t.invertX(x - m.left), t.invertY(y - m.top)]);
+      const a = P([ll[0], ll[1]]), b = P([ll[0] + 1 / KotoApp.constants.M_PER_DEG_LON, ll[1]]);
+      return { ll, pxPerM: Math.abs(b[0] - a[0]) * t.k }; }""", [target["x"], target["y"]])
+    page.mouse.click(target["x"], target["y"])
+    page.wait_for_timeout(1100)
+    pt = page.evaluate("KotoApp.state.point")
+    # クリックした位置と選ばれた地点のずれ（画面上のピクセル。クリックの座標は整数に丸められるので 1.5px まで）
+    dist = None
+    if pt:
+        dm = math.hypot((pt["lon"] - clicked["ll"][0]) * M_PER_DEG_LON, (pt["lat"] - clicked["ll"][1]) * M_PER_DEG_LAT)
+        dist = dm * clicked["pxPerM"]
+    ok(f"{tag} {label}：地名（{target['name']}）の文字の上をクリックしても、その位置が地点になる（preset なし、クリックとのずれ {dist if dist is None else round(dist, 2)}px）",
+       pt is not None and pt["preset"] is None and json.dumps(pt) != before and dist is not None and dist < 1.5, (pt, dist))
+
+
+def place_dots_under_labels(page, tag, label):
+    """文字の下にある施設の点・町丁目にカーソルを重ねると、ツールチップが出る（地名が妨げない）"""
+    pl = page.evaluate(PLACES)
+    found = page.evaluate("""(boxes) => {
+      const dots = [...document.querySelectorAll('#layer-facilities circle, .subj-dot')].filter((c) => c.getAttribute('display') !== 'none' && !c.closest('[display=none]'));
+      for (const c of dots) {
+        const r = c.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const under = boxes.find((b) => x > b.l && x < b.r && y > b.t && y < b.b);
+        if (under && document.elementFromPoint(x, y) === c) return { x, y, label: under.name, name: c.__data__.name || c.__data__.d.name };
+      }
+      return null; }""", pl["shown"])
+    if not found:
+        print(f"（{tag} {label}：文字の下にある施設の点が見つからないので、点のホバーは確かめない）")
+        return False
+    page.mouse.move(found["x"] + 30, found["y"] + 30)
+    page.mouse.move(found["x"], found["y"])
+    page.wait_for_timeout(150)
+    tip = page.evaluate("({vis: !document.getElementById('tooltip').hidden, text: document.getElementById('tooltip').textContent})")
+    ok(f"{tag} {label}：地名「{found['label']}」の下にある施設の点にカーソルを重ねると、説明（{found['name']}）が出る", tip["vis"] and found["name"] in tip["text"], tip)
+    page.mouse.move(5, 5)
+    return True
 
 
 def static_checks():
@@ -469,6 +647,110 @@ def run(p, w, h, tag, full):
     head_ov = page.evaluate(HEAD)
     src = page.evaluate(SRC)
     shot("1-overview")
+
+    # ---- 地名（俯瞰視点、区全体が見える倍率）
+    pl = place_basic(page, tag, "俯瞰・区全体", "town")
+    shown_names = [x["name"] for x in pl["shown"]]
+    st_ov = pl["stats"]
+    if w >= 1200:
+        ok(f"{tag} 俯瞰・区全体：町名（亀戸・清澄・豊洲）が地図に表示される（表示 {len(shown_names)} / 45）", all(n in shown_names for n in ("亀戸", "清澄", "豊洲")), shown_names)
+    ok(f"{tag} 俯瞰・区全体：町名を 1 つ以上表示し、表示 + 重なりで出さない + 端 = 45", len(shown_names) >= 1 and len(st_ov["shown"]) + len(st_ov["overlap"]) + len(st_ov["edge"]) + len(st_ov["outside"]) == 45 == len(TOWN_NAMES), st_ov["total"])
+    print(f"PLACES {tag} 俯瞰・区全体：45 町名のうち表示 {len(st_ov['shown'])}、重なりのために出さない {len(st_ov['overlap'])}、端・画面外 {len(st_ov['edge']) + len(st_ov['outside'])}")
+    print(f"PLACES {tag} 切り替わる倍率 k = {st_ov['switchK']:.3f}（区全体 k = 1）")
+    order = pl["layerOrder"]
+    ok(f"{tag} 描く順：施設の点・道・円より上、区名・地点の印より下（{order}）",
+       order.index("layer-places") > max(order.index(i) for i in ("layer-roads", "layer-facilities", "layer-subjective")) and order.index("layer-places") < order.index("layer-marker"), order)
+    if not mobile:
+        sw = page.evaluate("""() => { const b = document.getElementById('labels-toggle'); return { text: b.textContent.trim(), inCtl: !!b.closest('.zoom-ctl'), pressed: b.getAttribute('aria-pressed'),
+          fs: parseFloat(getComputedStyle(b).fontSize), ids: [...document.querySelectorAll('.zoom-ctl button')].map((x) => x.id) }; }""")
+        ok(f"{tag} 「地名」ボタンが地図の左上のボタンの並びにあり、既定は表示（aria-pressed=true）", sw["text"] == "地名" and sw["inCtl"] and sw["pressed"] == "true" and sw["ids"] == ["zoom-in", "zoom-out", "zoom-reset", "labels-toggle"] and sw["fs"] >= 16, sw)
+
+    # ---- 「地名」ボタンと L キーで、表示と非表示が切り替わる。非表示でも周辺の区名は出たまま
+    nb_before = sorted(x["name"] for x in pl["nb"])
+    pressed = lambda: page.get_attribute("#labels-toggle", "aria-pressed")
+    log = [("初期", pressed(), len(pl["shown"]), nb_before)]
+
+    def labels_state(note):
+        q = page.evaluate(PLACES)
+        log.append((note, pressed(), len(q["shown"]), sorted(x["name"] for x in q["nb"])))
+        return q
+
+    page.click("#labels-toggle"); settle(150)
+    q1 = labels_state("ボタンで非表示")
+    shot("1c-labels-off")
+    page.keyboard.press("L"); settle(150)
+    q2 = labels_state("L で表示")
+    page.keyboard.press("l"); settle(150)
+    q3 = labels_state("l で非表示")
+    page.click("#labels-toggle"); settle(150)
+    q4 = labels_state("ボタンで表示")
+    ok(f"{tag} 「地名」ボタン：押すと江東区の地名が 1 つも表示されず（aria-pressed=false）、周辺の区名（{', '.join(nb_before)}）は表示されたまま",
+       log[1][1] == "false" and q1["shown"] == [] and nb_before and log[1][3] == nb_before and not q1["stats"]["on"], log[1])
+    ok(f"{tag} L キー：押すたびに表示と非表示が切り替わる（表示 → 非表示 → 表示 → 非表示 → 表示）、非表示のとき区名はそのまま",
+       log[2][1] == "true" and len(q2["shown"]) == len(shown_names) and log[3][1] == "false" and q3["shown"] == [] and log[2][3] == nb_before and log[3][3] == nb_before
+       and log[4][1] == "true" and sorted(x["name"] for x in q4["shown"]) == sorted(shown_names), log)
+    # 非表示の間も、区名は一度も消えない（非表示のときの区名の数 = 表示のときと同じ）
+    ok(f"{tag} 地名の非表示は区名に影響しない（区名の要素 {len(pl['nbAllNames'])} 個、画面内の区名 {len(nb_before)} 個のまま）", all(l[3] == nb_before for l in log), [l[3] for l in log])
+
+    # ---- 拡大・縮小：画面上の大きさが変わらない。倍率の切り替わり
+    if full and not mobile:
+        steps = []
+        def snap(note):
+            q = page.evaluate(PLACES)
+            st = q["stats"]
+            inter = [(a["name"], b["name"]) for i, a in enumerate(q["shown"] + q["nb"]) for b in (q["shown"] + q["nb"])[i + 1:] if hit(a, b)]
+            hs = [x["b"] - x["t"] for x in q["shown"]]
+            fs = [x["fs"] * q["k"] for x in q["shown"]]
+            steps.append(dict(note=note, k=q["k"], mode=st["mode"], n=len(q["shown"]), inter=inter, hmin=min(hs) if hs else None, hmax=max(hs) if hs else None,
+                              fsmin=min(fs) if fs else None, fsmax=max(fs) if fs else None, switch=st["switchK"]))
+        snap("k=1")
+        for i in range(8):
+            page.click("#zoom-in"); settle(450)
+            snap(f"＋{i + 1}")
+        shot("1d-zoomed-in")
+        page.click("#zoom-reset"); settle(900)
+        snap("全体")
+        sized = [x for x in steps if x["n"]]
+        ok(f"{tag} 拡大・縮小しても、地名の画面上の大きさは変わらない（倍率 {steps[0]['k']:.1f} 〜 {max(x['k'] for x in steps):.1f}、font-size × 倍率 = 14、文字の高さ {min(x['hmin'] for x in sized):.1f}〜{max(x['hmax'] for x in sized):.1f}px）",
+           len(sized) >= 6 and all(abs(x["fsmin"] - 14) < 0.02 and abs(x["fsmax"] - 14) < 0.02 for x in sized) and max(x["hmax"] for x in sized) - min(x["hmin"] for x in sized) <= 1.0,
+           [(x["note"], round(x["k"], 1), x["n"], x["fsmin"], x["hmin"], x["hmax"]) for x in steps])
+        ok(f"{tag} 拡大・縮小のどの倍率でも、表示中の文字の外接矩形どうしが交差しない", all(not x["inter"] for x in steps), [(x["note"], x["inter"]) for x in steps if x["inter"]])
+        ok(f"{tag} 倍率が切り替え（{steps[0]['switch']:.2f}）未満なら町名、以上なら町丁目名", all(x["mode"] == ("chome" if x["k"] >= x["switch"] else "town") for x in steps) and {x["mode"] for x in steps} == {"town", "chome"},
+           [(x["note"], round(x["k"], 2), x["mode"]) for x in steps])
+        # ホイールで少しずつ拡大して、切り替わる倍率をまたぐところを見る
+        box = page.locator("#map-svg").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        seq = []
+        for i in range(120):
+            q = page.evaluate("[KotoApp.getK(), KotoApp.placeStats().mode, KotoApp.placeStats().switchK]")
+            seq.append(q)
+            if q[0] > q[2] * 1.2:
+                break
+            page.mouse.wheel(0, -30); page.wait_for_timeout(30)
+        flips = [(a, b) for a, b in zip(seq, seq[1:]) if a[1] != b[1]]
+        ok(f"{tag} ホイールで少しずつ拡大すると、倍率 {seq[0][2]:.2f} をまたぐところで町名 → 町丁目名に 1 回だけ切り替わる（{len(seq)} 段階）",
+           len(flips) == 1 and flips[0][0][0] < flips[0][0][2] <= flips[0][1][0] and all(m == ("chome" if k >= sw else "town") for k, m, sw in seq), flips)
+        page.click("#zoom-reset"); settle(900)
+
+        # ---- 地名を表示していても、地図のクリックで地点を選べる。施設の点・町丁目のホバーを妨げない
+        page.mouse.move(5, 5)
+        place_click_hover(page, tag, "俯瞰・区全体")
+        ok(f"{tag} 俯瞰：地名の上のクリックで主観視点に切り替わる", st()["view"] == "subjective", st()["view"])
+        page.evaluate("KotoApp.setState({point: null, view: 'overview'})"); settle(900)
+        found = place_dots_under_labels(page, tag, "俯瞰・区全体")
+        pl = page.evaluate(PLACES)
+        under = page.evaluate("""(boxes) => { for (const b of boxes) for (const [fx, fy] of [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7]]) {
+            const x = b.l + (b.r - b.l) * fx, y = b.t + (b.b - b.t) * fy; const e = document.elementFromPoint(x, y);
+            if (e && e.classList.contains('chome')) return { x, y, name: e.__data__.properties.name, label: b.name }; } return null; }""", pl["shown"])
+        if under:
+            page.mouse.move(under["x"] + 20, under["y"] + 20); page.mouse.move(under["x"], under["y"]); settle(150)
+            hv = page.evaluate("({n: document.querySelectorAll('.is-hover').length, tip: !document.getElementById('tooltip').hidden, text: document.getElementById('tooltip').textContent})")
+            ok(f"{tag} 地名「{under['label']}」の文字の上にカーソルを重ねても、町丁目（{under['name']}）の強調とツールチップが出る", hv["n"] == 1 and hv["tip"] and under["name"] in hv["text"], hv)
+            page.mouse.move(5, 5)
+        else:
+            ok(f"{tag} 地名の文字の下の町丁目にカーソルを重ねて確かめる位置がある", False)
+
+    scroll_top()
 
     # 出典
     ok(f"{tag} 出典：地図の外（地図の下の行）にあり、地図と重ならない", (not src["inMap"]) and (not src["intersectsMap"]) and src["overlapsMapControls"] == 0 and src["top"] >= src["mapBottom"] - 0.5, src)
@@ -657,6 +939,129 @@ def run(p, w, h, tag, full):
         shot("4e-page-bottom")
         shot("4f-full-page", full_page=True)
         scroll_top()
+
+    # ======================= 地名（主観視点）と町丁目のドロップダウン
+    scroll_top()
+    pick_preset("東雲一丁目", 10)
+    sj = place_basic(page, tag, "東雲一丁目・10分", "chome", mobile)
+    sj_names = [x["name"] for x in sj["shown"]]
+    ok(f"{tag} 東雲一丁目・10分：町丁目名（{'、'.join(sj_names[:4])}…）が表示される（{len(sj_names)} 件）", len(sj_names) >= 3 and all(re.search(r"丁目$", n) or n in BLOCK_NAMES for n in sj_names), sj_names)
+    hid = page.evaluate(HIDDEN_OVERLAP)
+    own = [x for x in hid if x["name"] == "東雲一丁目"]
+    own_state = "表示" if "東雲一丁目" in sj_names else ("「ある住所」のラベルと重なるので出さない（仕様の規則）" if own and sj["marker"] and hit(own[0], sj["marker"]) else "不明")
+    ok(f"{tag} 東雲一丁目・10分：選んだ地点の町丁目名「東雲一丁目」は、{own_state}", own_state != "不明", (own, sj["marker"]))
+    print(f"PLACES {tag} 東雲一丁目・10分：町丁目名 {len(sj_names)} 件表示、重なりで出さない {len(sj['stats']['overlap'])}（{sj['stats']['overlap']}）、端で切れる {len(sj['stats']['edge'])}、k={sj['k']:.2f}")
+    shot("4g-chome-labels-10")
+    if not mobile:
+        page.screenshot(path=SHOTS + f"{tag}-4h-chome-labels-map.png", clip=page.evaluate("(() => { const r = document.getElementById('map').getBoundingClientRect(); return {x: r.left, y: r.top, width: r.width, height: r.height}; })()"))
+
+    # 15 分（円が収まる倍率）でも町丁目名。切り替えの倍率は、どの町丁目の代表点を選んでも、15 分の円が収まる倍率より小さい
+    page.click("#subj-minute-btns button:has-text('15分')"); settle(1100)
+    s15 = place_basic(page, tag, "東雲一丁目・15分", "chome", mobile)
+    ok(f"{tag} 東雲一丁目・15分：町丁目名が表示される（{len(s15['shown'])} 件）。円が収まる倍率 k={s15['k']:.2f} ≧ 切り替え {s15['stats']['switchK']:.2f}", len(s15["shown"]) >= 3 and s15["k"] >= s15["stats"]["switchK"], s15["stats"]["shown"])
+    shot("4i-chome-labels-15")
+    allpts = page.evaluate("""() => { const A = KotoApp; const bad = []; let minK = Infinity;
+      for (const b of A.data.blockList) {
+        A.setPoint({ lon: b.lon, lat: b.lat, preset: b.name });
+        A.applyCamera(false);
+        const k = A.getK(), st = A.placeStats();
+        minK = Math.min(minK, k);
+        if (st.mode !== 'chome' || k < st.switchK) bad.push([b.name, k, st.mode]);
+      }
+      return { n: A.data.blockList.length, minK, bad: bad.slice(0, 5), nbad: bad.length, switchK: A.placeStats().switchK }; }""")
+    ok(f"{tag} 155 町丁目のどれを選んで 15 分にしても、円が収まる表示（最小 k={allpts['minK']:.2f}）で町丁目名になる（切り替え k={allpts['switchK']:.2f}）", allpts["n"] == 155 and allpts["nbad"] == 0, allpts)
+    pick_preset("東雲一丁目", 15)
+    # 縮小すると町名に戻り、「地点」で円が収まる表示に戻すと町丁目名
+    page.click("#zoom-out"); settle(500)
+    zo = place_basic(page, tag, "東雲一丁目・15分から縮小", "town", mobile)
+    page.click("#zoom-reset"); settle(900)
+    ok(f"{tag} 「地点」で円が収まる表示に戻すと町丁目名", page.evaluate("KotoApp.placeStats().mode") == "chome")
+    pick_preset("東雲一丁目", 5)
+    s5 = place_basic(page, tag, "東雲一丁目・5分", "chome", mobile, allow_empty=mobile)
+    shot("4j-chome-labels-5")
+    pick_preset("東雲一丁目", 10)
+    # 主観視点でも、地名ボタンと L キーで切り替わり、区名は出たまま
+    page.click("#labels-toggle"); settle(150)
+    off = page.evaluate(PLACES)
+    ok(f"{tag} 主観視点：「地名」ボタンで町丁目名が 1 つも表示されなくなる（区名 {len(off['nb'])} 個は表示のまま、「ある住所」のラベルも残る）", off["shown"] == [] and pressed() == "false" and (off["marker"] is not None), (len(off["shown"]), pressed()))
+    shot("4k-labels-off-subjective")
+    page.keyboard.press("L"); settle(150)
+    ok(f"{tag} 主観視点：L キーで町丁目名が戻る", len(page.evaluate(PLACES)["shown"]) == len(sj_names) and pressed() == "true")
+
+    # ---- 町丁目のドロップダウン
+    dd = page.evaluate("""() => { const s = document.getElementById('subj-block');
+      if (!s) return null;
+      const bar = document.getElementById('subj-bar').getBoundingClientRect(), r = s.getBoundingClientRect();
+      const btns = [...document.querySelectorAll('#subj-presets button')], last = btns[btns.length - 1].getBoundingClientRect();
+      const opt = (o) => o.value;
+      return { inBar: !!s.closest('#subj-bar'), after: !!(btns[btns.length - 1].compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING),
+        fs: parseFloat(getComputedStyle(s).fontSize), r: { l: r.left, t: r.top, r: r.right, b: r.bottom }, bar: { l: bar.left, t: bar.top, r: bar.right, b: bar.bottom },
+        last: { l: last.left, t: last.top, r: last.right, b: last.bottom },
+        firstText: s.options[0].textContent, firstValue: s.options[0].value, nOptions: s.options.length,
+        all: [...s.options].slice(1).map(opt), texts: [...s.options].slice(1).map((o) => o.textContent),
+        children: [...s.children].slice(1).map((c) => c.tagName === 'OPTGROUP' ? ['G', c.label, [...c.children].map(opt)] : ['O', c.value]),
+        label: s.getAttribute('aria-label'), nButtons: btns.length, vw: document.documentElement.clientWidth }; }""")
+    ok(f"{tag} ドロップダウン：帯の中、用意した地点のボタン（{dd['nButtons']} 個）の後ろにあり、先頭は「町丁目から選ぶ」", dd and dd["inBar"] and dd["after"] and dd["firstText"] == "町丁目から選ぶ" and dd["firstValue"] == "" and dd["nButtons"] == 9 and dd["label"], dd and (dd["inBar"], dd["after"], dd["firstText"]))
+    ok(f"{tag} ドロップダウン：町丁目は 155 件、blocks.geojson の順、名前が一致（選択肢 {dd['nOptions']} = 1 + 155）", dd["all"] == BLOCK_NAMES and dd["texts"] == BLOCK_NAMES and len(dd["all"]) == 155, (len(dd["all"]), dd["all"][:3]))
+    exp_children = []
+    for t in TOWN_NAMES:
+        blocks = [n for n in BLOCK_NAMES if town_of(n) == t]
+        exp_children.append(["G", t, blocks] if len(blocks) > 1 else ["O", blocks[0]])
+    ok(f"{tag} ドロップダウン：同じ町名の町丁目は町名で optgroup にまとめ、1 つだけの町名（{', '.join(c[1] for c in exp_children if c[0] == 'O')}）はまとめない（optgroup {sum(1 for c in exp_children if c[0] == 'G')} 個）", dd["children"] == exp_children, dd["children"][:3])
+    ok(f"{tag} ドロップダウン：文字は 16px 以上（{dd['fs']}px）、帯に収まる（帯 {dd['bar']['l']:.0f}〜{dd['bar']['r']:.0f} × {dd['bar']['t']:.0f}〜{dd['bar']['b']:.0f}、選択 {dd['r']['l']:.0f}〜{dd['r']['r']:.0f} × {dd['r']['t']:.0f}〜{dd['r']['b']:.0f}）",
+       dd["fs"] >= 16 and dd["r"]["l"] >= dd["bar"]["l"] - 0.5 and dd["r"]["r"] <= dd["bar"]["r"] + 0.5 and dd["r"]["t"] >= dd["bar"]["t"] - 0.5 and dd["r"]["b"] <= dd["bar"]["b"] + 0.5 and dd["r"]["r"] <= dd["vw"] + 0.5 and (dd["r"]["t"] >= dd["last"]["b"] - 1 or dd["r"]["l"] >= dd["last"]["r"] - 1), dd)
+    # 東雲一丁目のボタン → ドロップダウンも東雲一丁目
+    sel_val = lambda: page.evaluate("document.getElementById('subj-block').value")
+    pick_preset("東雲一丁目", 10)
+    ok(f"{tag} 用意した地点のボタン（東雲一丁目）を押すと、ドロップダウンも東雲一丁目を示す", sel_val() == "東雲一丁目" and st()["point"]["preset"] == "東雲一丁目", (sel_val(), st()["point"]))
+    # 清澄三丁目を選ぶ
+    page.select_option("#subj-block", "清澄三丁目"); settle(1200)
+    s = st()
+    bk = BLOCK_BY_NAME["清澄三丁目"]
+    rk = ref(bk["cx"], bk["cy"], 10)
+    print(tag, "清澄三丁目 10分 REF:", json.dumps(rk, ensure_ascii=False), "画面:", s["num"])
+    ok(f"{tag} ドロップダウンで清澄三丁目を選ぶと、地点が代表点（{bk['cx']}, {bk['cy']}）になる", s["point"] and s["point"]["lon"] == bk["cx"] and s["point"]["lat"] == bk["cy"] and s["point"]["preset"] == "清澄三丁目" and s["view"] == "subjective", s["point"])
+    ok(f"{tag} 清澄三丁目・10分：見出しの数字 {s['num']} = KotoWalk を呼んで求めた届く施設数 {rk['reach']}", (not rk["noRoad"]) and s["num"] == str(rk["reach"]) and s["lead"] == "歩いて10分で届く施設", (s["num"], rk))
+    exp_circle = "直線距離 800 m の円の中には %d 施設。うち %d 施設は、道沿いでは10分で届かない" % (rk["inCircle"], rk["inCircle"] - rk["reach"])
+    ok(f"{tag} 清澄三丁目・10分：円との比較・区内全体との比較の文・点の数も REF と一致", s["circle"] == exp_circle and s["sentence"] == expected_sentence(rk, "pop") and s["dotsReached"] == rk["reach"] and s["listItems"] == rk["reach"], (s["circle"], s["sentence"]))
+    ok(f"{tag} 清澄三丁目を選んだあとも、ドロップダウンは清澄三丁目を示し、用意した地点のボタンはどれも押されていない", sel_val() == "清澄三丁目" and page.evaluate("document.querySelectorAll('#subj-presets button[aria-pressed=true]').length") == 0, sel_val())
+    mk = page.evaluate("""() => { const m = document.querySelector('.marker-ring').getBoundingClientRect(), b = document.getElementById('map').getBoundingClientRect(); return [m.left + m.width / 2 - (b.left + b.width / 2), m.top + m.height / 2 - (b.top + b.height / 2)]; }""")
+    ok(f"{tag} 清澄三丁目を選ぶと、地点が地図の中央に来る（ずれ {mk[0]:.1f}, {mk[1]:.1f}px）", abs(mk[0]) < 3 and abs(mk[1]) < 3, mk)
+    shot("14-dropdown-kiyosumi3")
+    place_basic(page, tag, "清澄三丁目・10分", "chome", mobile)
+    ok(f"{tag} ドロップダウン：はみ出しなし", not overflow()["bad"], overflow()["bad"])
+    # 「町丁目から選ぶ」を選んでも地点は動かない
+    before = page.evaluate("JSON.stringify(KotoApp.state.point)")
+    page.select_option("#subj-block", ""); settle(300)
+    ok(f"{tag} 先頭の「町丁目から選ぶ」を選んでも、地点は動かない", page.evaluate("JSON.stringify(KotoApp.state.point)") == before)
+    page.select_option("#subj-block", "清澄三丁目"); settle(300)
+    # キーボード：フォーカスして ↓ で次の町丁目になる。L キーは選択中は無視する
+    page.focus("#subj-block")
+    lab0 = page.evaluate("KotoApp.state.labels")
+    page.keyboard.press("L"); settle(100)
+    ok(f"{tag} ドロップダウンにフォーカスがあるとき、L キーは地名の切り替えにならない", page.evaluate("KotoApp.state.labels") == lab0)
+    page.keyboard.press("ArrowDown"); settle(1100)
+    nxt = BLOCK_NAMES[BLOCK_NAMES.index("清澄三丁目") + 1]
+    ok(f"{tag} ドロップダウンはキーボード（↓）でも選べる（清澄三丁目 → {nxt}）", st()["point"]["preset"] == nxt and sel_val() == nxt, (st()["point"], sel_val()))
+    page.select_option("#subj-block", "東雲一丁目"); settle(1100)
+    ok(f"{tag} ドロップダウンで東雲一丁目を選ぶと、用意した地点のボタンの東雲一丁目も押された状態になる（ボタンと同じ扱い）", page.evaluate("document.querySelector('#subj-presets button[aria-pressed=true]').textContent") == "東雲一丁目")
+    # 地図をクリック → 先頭に戻る（PC：地名の上のクリック。スマートフォン：地図の何もない場所）
+    scroll_top()
+    if not mobile:
+        place_click_hover(page, tag, "東雲一丁目・10分")
+        place_dots_under_labels(page, tag, "東雲一丁目・10分")
+    else:
+        page.evaluate("KotoApp.applyCamera(false)")
+        pos = page.evaluate("""() => { const sb = document.getElementById('map-svg').getBoundingClientRect();
+          for (const [fx, fy] of [[0.9, 0.88], [0.1, 0.85], [0.88, 0.2], [0.5, 0.92], [0.92, 0.5], [0.12, 0.5]]) {
+            const x = sb.left + sb.width * fx, y = sb.top + sb.height * fy; const e = document.elementFromPoint(x, y);
+            if (e && (e.tagName === 'path' || e.tagName === 'svg')) return { x, y }; } return null; }""")
+        page.mouse.click(pos["x"], pos["y"]); settle(1100)
+    ok(f"{tag} 地図をクリックして地点を選ぶと、ドロップダウンは先頭の「町丁目から選ぶ」に戻る（preset なし）", sel_val() == "" and st()["point"]["preset"] is None and page.evaluate("document.getElementById('subj-block').selectedIndex") == 0, (sel_val(), st()["point"]))
+    ok(f"{tag} 地図をクリックしたあと、用意した地点のボタンはどれも押されていない", page.evaluate("document.querySelectorAll('#subj-presets button[aria-pressed=true]').length") == 0)
+    shot("14b-dropdown-reset")
+    scroll_top()
+    pick_preset("東雲一丁目", 10)
 
     # ======================= 有明一丁目・5分：0 件
     pick_preset("有明一丁目", 5)
@@ -854,6 +1259,17 @@ def run_md(p):
     shot("1-overview")
     head_ov = page.evaluate(HEAD)
     ok(f"{tag} 俯瞰：はみ出しなし", not overflow()["bad"], overflow()["bad"])
+    pl = place_basic(page, tag, "俯瞰・区全体", "town")
+    names = [x["name"] for x in pl["shown"]]
+    ok(f"{tag} 俯瞰・区全体：町名（亀戸・豊洲など）が地図に表示される（表示 {len(names)} / 45。清澄は白河・深川と重なり、人口が少ないので出さない：{'清澄' not in names}）", all(n in names for n in ("亀戸", "豊洲")) and len(names) >= 15, names)
+    st_md = pl["stats"]
+    print(f"PLACES {tag} 俯瞰・区全体：45 町名のうち表示 {len(st_md['shown'])}、重なりのために出さない {len(st_md['overlap'])}、端・画面外 {len(st_md['edge']) + len(st_md['outside'])}")
+    print(f"PLACES {tag} 切り替わる倍率 k = {st_md['switchK']:.3f}（区全体 k = 1）")
+    page.click("#labels-toggle"); settle(150)
+    off = page.evaluate(PLACES)
+    ok(f"{tag} 「地名」ボタンで地名が消え、区名は残る", off["shown"] == [] and len(off["nb"]) == len(pl["nb"]) > 0)
+    page.keyboard.press("L"); settle(150)
+    ok(f"{tag} L キーで地名が戻る", len(page.evaluate(PLACES)["shown"]) == len(names))
     src = page.evaluate(SRC)
     ok(f"{tag} 出典：地図に重ならず、14px 以上、4 件（{src['lines']} 行）", (not src["intersectsMap"]) and src["fontSize"] >= 14 and src["items"] == 4 and not src["clipped"], src)
     page.keyboard.press("2"); settle(900)
@@ -861,6 +1277,11 @@ def run_md(p):
     ok(f"{tag} 地点未選択：はみ出しなし", not overflow()["bad"], overflow()["bad"])
     page.click("#subj-presets button:has-text('東雲一丁目')"); settle(1100)
     shot("3-shinonome-10")
+    mdp = place_basic(page, tag, "東雲一丁目・10分", "chome")
+    ok(f"{tag} 東雲一丁目・10分：町丁目名が表示される（{len(mdp['shown'])} 件）", len(mdp["shown"]) >= 3, [x["name"] for x in mdp["shown"]])
+    dd = page.evaluate("""() => { const s = document.getElementById('subj-block'), bar = document.getElementById('subj-bar').getBoundingClientRect(), r = s.getBoundingClientRect();
+      return { l: r.left >= bar.left - 0.5, r: r.right <= bar.right + 0.5, t: r.top >= bar.top - 0.5, b: r.bottom <= bar.bottom + 0.5, v: s.value, fs: parseFloat(getComputedStyle(s).fontSize) }; }""")
+    ok(f"{tag} ドロップダウンが操作の帯に収まり、東雲一丁目を示す", dd["l"] and dd["r"] and dd["t"] and dd["b"] and dd["v"] == "東雲一丁目" and dd["fs"] >= 16, dd)
     head_sub = page.evaluate(HEAD)
     ok(f"{tag} 見出しの数字：俯瞰と主観で同じ位置・同じ大きさ", abs(head_ov["numTop"] - head_sub["numTop"]) < 0.5 and abs(head_ov["numLeft"] - head_sub["numLeft"]) < 0.5 and head_ov["fontSize"] == head_sub["fontSize"], (head_ov, head_sub))
     ofl = overflow()

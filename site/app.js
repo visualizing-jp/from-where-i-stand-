@@ -8,7 +8,7 @@
  *   5. 地図：配置（layout）、描画（drawGeometry）、拡大・移動（zoom と camera）
  *   6. render()：renderHeader / syncLayout / renderFilter / renderCamera /
  *        renderOverviewMap / renderOverviewPanel /
- *        renderSubjectiveMap / renderSubjectivePanel
+ *        renderSubjectiveMap / renderSubjectivePanel / updatePlaceLabels（地名）
  *      主観視点のパネルは renderCircle（円との比較）、renderCompare（区内全体との比較）、renderList（一覧）
  *   7. 入力（ボタン、キー、地図のクリック）
  *   8. 起動
@@ -20,6 +20,10 @@
  *   - 計算の入口は window.KotoApp（末尾）。getFacilityMask()は絞り込み後の 0/1 の Uint8Array。
  *   - 地図に描くものは layers.roads（道）と layers.subjective（点・円）。どちらも拡大・移動の g の中にあり、
  *     座標は projection([lon, lat]) の値。点の r は 1/k 倍、線は vector-effect: non-scaling-stroke。
+ *   - 地名（layers.places）：町名 45 と町丁目名 155 の text を1回だけ作り、倍率 k が placeSwitchK 以上のときは町丁目名、
+ *     未満のときは町名を出す。文字の大きさと縁取りは 1/k 倍にして、画面上で 14px に保つ。
+ *     どれを出すかは updatePlaceLabels() が、拡大・移動のたびに、人口の多い順に、画面上の外接矩形が
+ *     すでに出すもの（周辺の区名、「ある住所」のラベル、地図の左上のボタン）と交差しないものだけ選ぶ。
  */
 (function () {
   'use strict';
@@ -63,6 +67,17 @@
     { key: 'area', label: '面積' }
   ];
 
+  // 地名（地図の上の文字）
+  const PLACE_FONT_PX = 14;      // 画面上の文字の大きさ。地図を拡大・縮小しても変えない
+  const PLACE_HALO_PX = 3;       // 白い縁取りの太さ（画面上）
+  const PLACE_PAD_PX = 2;        // 文字どうしの間に空ける余白（画面上）
+  const PLACE_SWITCH_MINUTES = 15;   // この分数の円（半径 = 分数 × 80 m）が収まる表示から、町丁目名にする
+  const PLACE_SWITCH_MARGIN = 0.9;   // 切り替える倍率 = 15分の円が収まる倍率 × 0.9（そのすぐ手前でも町丁目名のまま。浮動小数点の誤差も吸収）
+  const FIT_RATIO = 0.42;        // 円が収まる表示：円の半径が、地図の短い辺の 42%（cameraTarget と placeSwitchK で共通）
+  // 町丁目名から末尾の「○丁目」を除くと町名になる（丁目のない町丁目は、町丁目名がそのまま町名）
+  const townOf = (name) => name.replace(/[〇一二三四五六七八九十]+丁目$/, '');
+  const BLOCK_PROMPT = '町丁目から選ぶ';
+
   const CLICK_DISTANCE = 4;      // d3.zoom：このピクセル数までの動きはクリック（地点の選択）として扱う
   const ANIM_MS = 600;
   const fmt = (n) => Number(n).toLocaleString('ja-JP');
@@ -74,7 +89,8 @@
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
     point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルは常に「ある住所」
-    basis: 'pop'           // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
+    basis: 'pop',          // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
+    labels: true           // 江東区の地名を出すか（周辺の区名は常に出す）
   };
 
   // 読み込んだデータ
@@ -84,7 +100,8 @@
     ward: null,            // ward.geojson
     neighbors: null,       // neighbors.geojson
     catList: [],           // [{name, count}] 件数の多い順
-    presets: []            // [{name, lon, lat}]
+    presets: [],           // [{name, lon, lat}]
+    blockList: []          // [{name, lon, lat, town}] blocks.geojson の順（町丁目のドロップダウン）
   };
 
   let loaded = false;
@@ -104,6 +121,11 @@
   let listKey = null;
   let compareWidth = 0;
   let tooltipPinned = false;  // 施設の点をクリックして出した説明（ほかを重ねるまで残す）
+  let places = [];            // 地名 [{kind: 'town'|'chome', name, pop, feature, el, x, y, box, shown, reason}]
+  let placeSwitchK = Infinity;  // この倍率以上で町丁目名、未満で町名（layout() で決める）
+  let placeMode = 'town';
+  let placeUiRects = [];      // 地図の上に重なるボタンの、地図の中での矩形（layout() で測る）
+  let placeMeasureEl = null;
 
   // ---------- 3. 要素と地図の入れ物 ----------
 
@@ -122,6 +144,7 @@
     roads: gZoom.append('g').attr('id', 'layer-roads'),             // 主観視点：歩いて届く道
     facilities: gZoom.append('g').attr('id', 'layer-facilities'),   // 俯瞰視点：施設の点
     subjective: gZoom.append('g').attr('id', 'layer-subjective'),   // 主観視点：円・届く施設の点
+    places: gZoom.append('g').attr('id', 'layer-places'),           // 江東区の地名（町名または町丁目名）
     labels: gZoom.append('g').attr('id', 'layer-labels'),
     marker: gZoom.append('g').attr('id', 'layer-marker')
   };
@@ -162,6 +185,9 @@
       const byName = new Map(blocks.features.map((f) => [f.properties.name, f.properties]));
       data.presets = PRESET_NAMES.filter((n) => byName.has(n))
         .map((n) => ({ name: n, lon: byName.get(n).cx, lat: byName.get(n).cy }));
+      data.blockList = blocks.features.map((f) => ({
+        name: f.properties.name, lon: f.properties.cx, lat: f.properties.cy, town: townOf(f.properties.name)
+      }));
     });
   }
 
@@ -259,10 +285,112 @@
       .attr('class', 'neighbor-label')
       .text((d) => d.properties.name);
 
+    buildPlaces();
+
     markerSel = layers.marker.append('g').attr('class', 'marker').attr('display', 'none');
     markerSel.append('circle').attr('class', 'marker-ring').attr('r', 9);
     markerSel.append('circle').attr('class', 'marker-dot').attr('r', 3.5);
     markerSel.append('text').attr('class', 'marker-label').attr('y', 6).text('ある住所');
+  }
+
+  // 地名：町名 45 と町丁目名 155 の text を1回だけ作る。位置は drawGeometry()、出すかどうかは updatePlaceLabels()
+  function buildPlaces() {
+    const polygonsOf = (f) => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates);
+    const items = [];
+    // 町名：同じ町名の町丁目をまとめた面（MultiPolygon）。人口は町丁目の合計
+    for (const [name, feats] of d3.group(data.blocks.features, (f) => townOf(f.properties.name))) {
+      items.push({
+        kind: 'town', name,
+        pop: d3.sum(feats, (f) => f.properties.pop),
+        feature: { type: 'Feature', properties: { name }, geometry: { type: 'MultiPolygon', coordinates: feats.flatMap(polygonsOf) } }
+      });
+    }
+    for (const f of data.blocks.features) {
+      items.push({ kind: 'chome', name: f.properties.name, pop: f.properties.pop, feature: f });
+    }
+    items.forEach((it, i) => { it.idx = i; it.x = 0; it.y = 0; it.fits = false; it.reason = ''; it.shown = null; });
+    places = items;
+
+    // 文字の大きさの測定用（画面上 14px の、見えない text）。外接矩形は、text-anchor: middle の基点からの差で持つ
+    placeMeasureEl = svg.append('text').attr('class', 'place-label place-measure').attr('aria-hidden', 'true')
+      .attr('x', 0).attr('y', 0).attr('font-size', PLACE_FONT_PX).attr('stroke-width', 0).node();
+
+    const g = layers.places;
+    g.selectAll('text').data(places).join('text')
+      .attr('class', (d) => 'place-label place-' + d.kind)
+      .attr('data-name', (d) => d.name)
+      .attr('display', 'none')
+      .text((d) => d.name)
+      .each(function (d) {
+        d.el = this;
+        placeMeasureEl.textContent = d.name;
+        const b = placeMeasureEl.getBBox();
+        const pad = PLACE_PAD_PX + PLACE_HALO_PX / 2;     // 余白と、縁取りのはみ出し
+        d.box = { x0: b.x - pad, y0: b.y - pad, x1: b.x + b.width + pad, y1: b.y + b.height + pad, w: b.width, h: b.height };
+      });
+  }
+
+  const boxesIntersect = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+  // 地名のどれを出すか。倍率が placeSwitchK 以上なら町丁目名、未満なら町名の中から、
+  // 人口の多いものから順に、画面上の外接矩形が、すでに出すものと交差せず、地図の中に収まるものだけを選ぶ。
+  //   すでに出すもの = 周辺の区名、「ある住所」のラベル、地図の左上のボタン、先に選んだ地名
+  // 拡大・移動のたびに（applyTransform から）、描画のたびに（render から）判定し直す
+  function updatePlaceLabels() {
+    if (!places.length || !W) return;
+    const k = transform.k;
+    placeMode = k >= placeSwitchK ? 'chome' : 'town';
+    layers.places.attr('data-mode', placeMode);
+
+    const mr = mapEl.getBoundingClientRect();
+    const fixed = placeUiRects.slice();
+    if (neighborLabelSel) {
+      neighborLabelSel.each(function () {
+        if (this.getAttribute('display') === 'none') return;
+        const r = this.getBoundingClientRect();
+        fixed.push({ x0: r.left - mr.left - 2, y0: r.top - mr.top - 2, x1: r.right - mr.left + 2, y1: r.bottom - mr.top + 2 });
+      });
+    }
+    if (state.point && markerSel) {
+      const p = projection([state.point.lon, state.point.lat]);
+      const mx = transform.applyX(p[0]), my = transform.applyY(p[1]);
+      const lb = markerSel.select('.marker-label').node().getBBox();    // 印の座標系（1 単位 = 画面上 1px）
+      const pad = 4;                                                    // 縁取り（4px）のはみ出し
+      fixed.push({ x0: mx + lb.x - pad, y0: my + lb.y - pad, x1: mx + lb.x + lb.width + pad, y1: my + lb.y + lb.height + pad });
+    }
+
+    const accepted = fixed.slice();
+    const cands = places.filter((pl) => pl.kind === placeMode)
+      .sort((a, b) => b.pop - a.pop || a.idx - b.idx);
+    for (const pl of places) { pl.fits = false; pl.reason = pl.kind === placeMode ? '' : 'other-scale'; }
+    for (const pl of cands) {
+      const sx = transform.applyX(pl.x), sy = transform.applyY(pl.y);
+      const r = { x0: sx + pl.box.x0, y0: sy + pl.box.y0, x1: sx + pl.box.x1, y1: sy + pl.box.y1 };
+      if (r.x1 <= 0 || r.y1 <= 0 || r.x0 >= W || r.y0 >= H) { pl.reason = 'outside'; continue; }          // 画面の外
+      if (!(r.x0 >= 0 && r.y0 >= 0 && r.x1 <= W && r.y1 <= H)) { pl.reason = 'edge'; continue; }        // 地図の端で切れる
+      if (accepted.some((a) => boxesIntersect(a, r))) { pl.reason = 'overlap'; continue; }
+      accepted.push(r);
+      pl.fits = true;
+      pl.reason = 'shown';
+    }
+    for (const pl of places) {
+      const show = state.labels && pl.fits;
+      if (pl.shown !== show) {
+        pl.shown = show;
+        if (show) pl.el.removeAttribute('display'); else pl.el.setAttribute('display', 'none');
+      }
+    }
+  }
+
+  // 地名の状況（確認スクリプト用）：いまの倍率で出す種類（町名 | 町丁目名）の、出す名前・重なりで出さない名前・
+  // 地図の端で切れるので出さない名前・画面の外の名前
+  function placeStats() {
+    const cur = places.filter((pl) => pl.kind === placeMode);
+    const names = (reason) => cur.filter((pl) => pl.reason === reason).map((pl) => pl.name);
+    return {
+      mode: placeMode, k: transform.k, switchK: placeSwitchK, total: cur.length, on: state.labels,
+      shown: names('shown'), overlap: names('overlap'), edge: names('edge'), outside: names('outside')
+    };
   }
 
   // 画面の大きさに合わせて投影を決める
@@ -279,6 +407,22 @@
 
     zoom.extent([[0, 0], [W, H]])
       .translateExtent([[-W * 0.25, -H * 0.25], [W * 1.25, H * 1.25]]);
+
+    // 地名を町名から町丁目名に切り替える倍率：主観視点で 15 分の円が収まる表示（cameraTarget と同じ式）の倍率の 0.9 倍。
+    // 円の半径の画面上の長さ（メルカトルの x）は緯度によらないので、区の中心で測った値がどの地点でも同じになる。
+    // 地図の大きさが変わるたびに（layout）決め直すので、画面の大きさによらず「15分の円が収まる表示 = 町丁目名」になる
+    const c = d3.geoCentroid(data.ward);
+    placeSwitchK = PLACE_SWITCH_MARGIN * fitK(c[0], c[1], PLACE_SWITCH_MINUTES * SPEED_M_PER_MIN);
+    measureUiRects();
+  }
+
+  // 地図の上に重なるボタン（左上の「＋」「－」など）の矩形。地名がボタンの下に隠れないようにする
+  function measureUiRects() {
+    const m = mapEl.getBoundingClientRect();
+    placeUiRects = Array.from(mapEl.querySelectorAll('.zoom-ctl button')).map((b) => {
+      const r = b.getBoundingClientRect();
+      return { x0: r.left - m.left - 4, y0: r.top - m.top - 4, x1: r.right - m.left + 4, y1: r.bottom - m.top + 4 };
+    });
   }
 
   function drawGeometry() {
@@ -300,6 +444,15 @@
       this.setAttribute('y', c[1]);
     });
 
+    // 地名の位置：町名は同じ町名の町丁目をまとめた面の重心、町丁目名は各町丁目の重心（どちらも画面の座標）
+    for (const pl of places) {
+      const c = path.centroid(pl.feature);
+      pl.x = c[0];
+      pl.y = c[1];
+      pl.el.setAttribute('x', c[0].toFixed(2));
+      pl.el.setAttribute('y', c[1].toFixed(2));
+    }
+
     applyTransform();
   }
 
@@ -312,8 +465,12 @@
     if (facilitySel) facilitySel.attr('r', r);
     layers.subjective.selectAll('circle.subj-dot').attr('r', r);
     if (neighborLabelSel) neighborLabelSel.attr('font-size', (13 / k).toFixed(4));
+    layers.places.selectAll('text')
+      .attr('font-size', (PLACE_FONT_PX / k).toFixed(5))
+      .attr('stroke-width', (PLACE_HALO_PX / k).toFixed(5));
 
     placeMarker();
+    updatePlaceLabels();
   }
 
   function placeMarker() {
@@ -330,13 +487,19 @@
   }
 
   // カメラ：俯瞰は区全体、主観は選んだ地点を中心に、円（半径 = 分数 × 80 m）が収まる倍率
+  // 点 (lon, lat) を中心に、半径 radiusM の円が収まる倍率（1 以上 60 以下）
+  function fitK(lon, lat, radiusM) {
+    const c = projection([lon, lat]);
+    const e = projection([lon + radiusM / M_PER_DEG_LON, lat]);
+    const rPx = Math.abs(e[0] - c[0]);
+    return Math.max(1, Math.min(60, FIT_RATIO * Math.min(W, H) / rPx));
+  }
+
   function cameraTarget() {
     if (state.view === 'subjective' && state.point) {
       const radiusM = state.minutes * SPEED_M_PER_MIN;
       const c = projection([state.point.lon, state.point.lat]);
-      const e = projection([state.point.lon + radiusM / M_PER_DEG_LON, state.point.lat]);
-      const rPx = Math.abs(e[0] - c[0]);
-      const k = Math.max(1, Math.min(60, 0.42 * Math.min(W, H) / rPx));
+      const k = fitK(state.point.lon, state.point.lat, radiusM);
       return d3.zoomIdentity.translate(W / 2 - c[0] * k, H / 2 - c[1] * k).scale(k);
     }
     return d3.zoomIdentity;
@@ -420,6 +583,7 @@
       renderSubjectiveMap();
       renderSubjectivePanel();
     }
+    updatePlaceLabels();     // 地名：表示・非表示、地点の移動（「ある住所」のラベルとの重なり）
   }
 
   // 地図の大きさが変わっていたら、投影と描画を作り直す（カメラは動かさない）。変えたとき true
@@ -465,6 +629,8 @@
     reset.textContent = subj ? '地点' : '全体';
     reset.setAttribute('aria-label', subj ? '選んだ地点と円が収まる表示に戻す' : '区全体を表示');
     reset.disabled = subj && !state.point;
+
+    $('labels-toggle').setAttribute('aria-pressed', String(state.labels));
   }
 
   // 大区分のボタンに出す件数。
@@ -698,6 +864,7 @@
       .attr('aria-pressed', (d) => String(!!state.point && state.point.preset === d.name));
     d3.select('#subj-minute-btns').selectAll('button')
       .attr('aria-pressed', (d) => String(state.minutes === d));
+    syncBlockSelect();
 
     const circle = $('sec-circle'), compare = $('subj-compare'), list = $('subj-list');
     const s = computeSubjective();
@@ -1021,12 +1188,58 @@
       .text((d) => d.name)
       .on('click', (event, d) => setPoint({ lon: d.lon, lat: d.lat, preset: d.name }));
 
+    buildBlockSelect();
+
     d3.select('#subj-minute-btns').selectAll('button').data(MINUTE_CHOICES).join('button')
       .attr('type', 'button')
       .text((d) => d + '分')
       .on('click', (event, d) => setState({ minutes: d }));
 
     buildCompare();
+  }
+
+  // 町丁目のドロップダウン：先頭は「町丁目から選ぶ」、続いて全町丁目を blocks.geojson の順に。
+  // 同じ町名の町丁目は町名でまとめる（optgroup。町丁目が1つだけの町名はまとめない）。
+  // 用意した地点のボタンと同じ扱い：選ぶと、その町丁目の代表点（cx, cy）が地点になる
+  function buildBlockSelect() {
+    const sel = document.createElement('select');
+    sel.id = 'subj-block';
+    sel.setAttribute('aria-label', '町丁目から選ぶ');
+    const first = document.createElement('option');
+    first.value = '';
+    first.textContent = BLOCK_PROMPT;
+    sel.appendChild(first);
+    const option = (b) => {
+      const o = document.createElement('option');
+      o.value = b.name;
+      o.textContent = b.name;
+      return o;
+    };
+    for (const [town, blocks] of d3.group(data.blockList, (b) => b.town)) {
+      if (blocks.length === 1) {
+        sel.appendChild(option(blocks[0]));
+      } else {
+        const g = document.createElement('optgroup');
+        g.label = town;
+        for (const b of blocks) g.appendChild(option(b));
+        sel.appendChild(g);
+      }
+    }
+    sel.addEventListener('change', () => {
+      const b = data.blockList.find((x) => x.name === sel.value);
+      if (b) setPoint({ lon: b.lon, lat: b.lat, preset: b.name });
+    });
+    $('subj-presets').appendChild(sel);
+  }
+
+  // いまの地点が町丁目の代表点（ボタンまたはドロップダウンで選んだ）ならその町丁目、地図のクリックで選んだ地点なら先頭に戻す
+  function syncBlockSelect() {
+    const sel = $('subj-block');
+    if (!sel) return;
+    const name = state.point && state.point.preset;
+    const known = !!name && data.blockList.some((b) => b.name === name);
+    sel.value = known ? name : '';
+    sel.classList.toggle('is-chosen', known);
   }
 
   function toggleCat(name) {
@@ -1072,6 +1285,7 @@
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (event.key === '1') setView('overview');
       else if (event.key === '2') setView('subjective');
+      else if (!event.repeat && (event.key === 'l' || event.key === 'L' || event.code === 'KeyL')) setState({ labels: !state.labels });
     });
 
     // 地図のクリック：その地点を「ある住所」にする（俯瞰視点なら主観視点に切り替える）。
@@ -1088,6 +1302,7 @@
     $('zoom-in').addEventListener('click', () => zoomBy(1.6));
     $('zoom-out').addEventListener('click', () => zoomBy(1 / 1.6));
     $('zoom-reset').addEventListener('click', () => applyCamera(true));   // 俯瞰：区全体、主観：地点と円が収まる表示
+    $('labels-toggle').addEventListener('click', () => setState({ labels: !state.labels }));
 
     let resizeTimer = null;
     new ResizeObserver(() => {
@@ -1131,6 +1346,7 @@
     getProjection: () => projection,
     getK: () => transform.k,
     getTransform: () => transform,
+    placeStats,
     applyCamera,
     constants: { M_PER_DEG_LON, M_PER_DEG_LAT, SPEED_M_PER_MIN }
   };
