@@ -15,7 +15,7 @@
 
 計算はすべてブラウザの中で行います。選んだ地点を外部に送信しません。
 
-公開ページ：https://visualizing-jp.github.io/from-where-i-stand-/
+公開ページ：https://from-where-i-stand.structure-and-representation.com/
 
 ## 公開のしかた
 
