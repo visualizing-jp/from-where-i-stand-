@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>江東区の公共施設　俯瞰と主観</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="overview">
+
+<header class="top">
+  <h1>江東区の公共施設　俯瞰と主観</h1>
+  <div class="switch" role="group" aria-label="視点の切り替え">
+    <button type="button" id="btn-overview" data-view="overview" aria-pressed="true">俯瞰視点<kbd aria-hidden="true">1</kbd></button>
+    <button type="button" id="btn-subjective" data-view="subjective" aria-pressed="false">主観視点<kbd aria-hidden="true">2</kbd></button>
+  </div>
+  <p id="question" class="question" aria-live="polite"><span class="who" id="question-who"></span><span id="question-text"></span></p>
+</header>
+
+<main class="stage">
+
+  <!-- 左：操作の帯（主観視点のみ）、地図、出典。出典は地図の下の行で、地図には重ねない -->
+  <div class="map-col">
+
+    <div id="subj-bar" class="subj-bar" hidden>
+      <div class="bar-row">
+        <span class="bar-label">地点</span>
+        <div id="subj-presets" class="presets" role="group" aria-label="地点"></div>
+      </div>
+      <div class="bar-row">
+        <span class="bar-hint">地図をクリックしても選べます</span>
+        <span class="bar-label">徒歩</span>
+        <div id="subj-minute-btns" class="minutes" role="group" aria-label="徒歩の分数"></div>
+        <span class="bar-hint">80 m を1分として計算</span>
+      </div>
+    </div>
+
+    <div id="map" class="map">
+      <svg id="map-svg" role="img" aria-label="江東区の地図。町丁目と公共施設の位置を示します。"></svg>
+      <div id="tooltip" class="tooltip" hidden></div>
+      <div class="zoom-ctl" role="group" aria-label="地図の拡大と移動">
+        <button type="button" id="zoom-in" aria-label="拡大">＋</button>
+        <button type="button" id="zoom-out" aria-label="縮小">－</button>
+        <button type="button" id="zoom-reset" aria-label="区全体を表示">全体</button>
+      </div>
+      <p id="map-guide" class="map-guide" hidden>地図をクリックして『ある住所』を選ぶ</p>
+      <p id="map-status" class="map-status" role="status">読み込み中</p>
+    </div>
+
+    <footer class="source" id="source" aria-label="出典">
+      <ul>
+        <li>施設：<a href="https://catalog.data.metro.tokyo.lg.jp/dataset/t131083d0000000024" target="_blank" rel="noopener">江東区「公共施設一覧」</a>（CC BY 4.0）を加工</li>
+        <li>町丁目の境界と人口：<a href="https://www.e-stat.go.jp/" target="_blank" rel="noopener">政府統計の総合窓口（e-Stat）</a>令和2年国勢調査を加工</li>
+        <li>周辺の市区町村の境界：<a href="https://nlftp.mlit.go.jp/ksj/" target="_blank" rel="noopener">国土数値情報（行政区域）</a>を加工</li>
+        <li>道：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL）</li>
+      </ul>
+    </footer>
+  </div>
+
+  <!-- 右：パネル。上から 見出しの数字 → 円との比較 → 区内全体との比較 → 絞り込み → 一覧 -->
+  <aside id="panel" class="panel" aria-label="パネル">
+
+    <!-- 見出しの数字：両方の視点で同じ位置・同じ大きさ -->
+    <section id="sec-headline" class="sec sec-headline" aria-label="見出しの数字">
+      <p class="lead" id="headline-lead"></p>
+      <p class="headline" id="headline-figure" aria-live="polite"><span class="num" id="headline-num">0</span><span class="unit">施設</span></p>
+      <p class="sub" id="headline-sub"></p>
+      <p class="subj-message" id="headline-msg" hidden></p>
+    </section>
+
+    <!-- 主観視点：円との比較 -->
+    <section id="sec-circle" class="sec sec-circle" aria-label="直線距離の円との比較" hidden></section>
+
+    <!-- 主観視点：区内全体との比較（骨組みは app.js が作る） -->
+    <section id="subj-compare" class="sec sec-compare" aria-label="区内全体との比較" hidden></section>
+
+    <!-- 絞り込み：両方の視点で共通。俯瞰は横棒つきの一覧、主観は小さなボタンの折り返し -->
+    <section id="sec-filter" class="sec sec-filter" aria-labelledby="filter-h">
+      <div class="filter-head">
+        <h2 id="filter-h">施設の大区分<span id="filter-note" class="h-note"></span></h2>
+        <div class="filter-all">
+          <button type="button" id="cat-all">すべて選ぶ</button>
+          <button type="button" id="cat-none">すべて外す</button>
+        </div>
+      </div>
+      <ul id="filter-list" class="filter-list"></ul>
+    </section>
+
+    <!-- 俯瞰視点：地点の案内 -->
+    <section id="sec-note" class="sec sec-note">
+      <p id="overview-note" class="note"></p>
+    </section>
+
+    <!-- 主観視点：届く施設の一覧（パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
+    <section id="subj-list" class="sec sec-list" aria-label="届く施設の一覧" hidden></section>
+
+  </aside>
+</main>
+
+<script src="vendor/d3.min.js"></script>
+<script src="walk.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""walk.js の独立検算（Python 実装）。
+
+notes/data-contract.md の定義だけから書き起こしてある。walk.js のコードは参照していない。
+定義（「地点とネットワークの結びつけ」）:
+  d0   = 地点から最も近いノードまでの直線距離
+  d0 > 150 m なら候補ノードなし
+  それ以外は、直線距離が min(d0 + 20, 150) m 以下のすべてのノードが候補ノード
+  出発点 O から施設 F までの歩く距離
+     = min over (a ∈ Oの候補, b ∈ Fの候補) [ 直線(O,a) + 道沿い(a,b) + 直線(b,F) ]
+
+使い方: python3 -I scripts/verify/verify_py.py [--out scripts/verify/out/py.json]
+"""
+import argparse
+import heapq
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.csgraph as csg
+import shapely
+from shapely.geometry import shape
+
+# ---- 契約の定数 ---------------------------------------------------------
+M_PER_DEG_LON = 111320 * math.cos(35.65 * math.pi / 180)
+M_PER_DEG_LAT = 110940
+SPEED = 80
+MINUTES = [5, 10, 15]
+SNAP_MAX_M = 150
+SNAP_MARGIN_M = 20
+GRID_STEP_M = 100
+GRID_MAX_M = 1200            # 15分 × 80 m
+EXT_MARGIN_M = 2.0           # 診断用に、上限より少し外側まで距離を記録する
+EXT_M = GRID_MAX_M + EXT_MARGIN_M
+ORIGIN_BLOCKS = ['亀戸二丁目', '大島六丁目', '北砂五丁目', '東陽四丁目', '門前仲町一丁目',
+                 '南砂二丁目', '豊洲五丁目', '東雲一丁目', '有明一丁目']
+POINT_LON, POINT_LAT = 139.81088, 35.66534
+POINT_NAME = '経度139.81088・緯度35.66534'
+
+
+def dist_m(lon1, lat1, lon2, lat2):
+    dx = (lon2 - lon1) * M_PER_DEG_LON
+    dy = (lat2 - lat1) * M_PER_DEG_LAT
+    return np.sqrt(dx * dx + dy * dy)
+
+
+def load(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+# ---- ネットワーク -----------------------------------------------------------
+def build_network(walk):
+    xy = np.array(walk['xy'], dtype=np.int64)
+    lon = walk['lon0'] + xy[0::2] * walk['q']
+    lat = walk['lat0'] + xy[1::2] * walk['q']
+    e = np.array(walk['e'], dtype=np.int64).reshape(-1, 3)
+    u, v, d = e[:, 0], e[:, 1], e[:, 2] / 10.0       # デシメートル -> m
+    n = len(lon)
+    adj = [[] for _ in range(n)]
+    for a, b, w in zip(u.tolist(), v.tolist(), d.tolist()):
+        adj[a].append((b, w))
+        adj[b].append((a, w))
+    mat = sp.csr_array((d, (u, v)), shape=(n, n))      # 片方向だけ入れ、directed=False で使う
+    return lon, lat, adj, mat
+
+
+# ---- 候補ノード（総当たり） -----------------------------------------------------
+def locate(qlon, qlat, nlon, nlat):
+    """地点の候補ノード。戻り値 (nodes, offsets, d0, edge)。
+    d0 は 150 m 以内に結びつくときだけ数値、それ以外は None。
+    edge は「候補の境界（min(d0+20,150) m）にいちばん近いノード」と、その距離の境界との差（診断用）。"""
+    d = dist_m(qlon, qlat, nlon, nlat)
+    j = int(np.argmin(d))
+    d0 = float(d[j])
+    if d0 > SNAP_MAX_M:
+        return [], [], None, None
+    lim = min(d0 + SNAP_MARGIN_M, SNAP_MAX_M)
+    idx = np.flatnonzero(d <= lim)
+    gap = np.abs(d - lim)
+    k = int(np.argmin(gap))
+    return idx.tolist(), d[idx].tolist(), d0, [k, float(d[k] - lim)]
+
+
+def dijkstra(adj, src, cutoff):
+    """src から cutoff(m) 以内のノードの道沿いの距離 {node: m}（heapq）。"""
+    dist = {src: 0.0}
+    done = set()
+    h = [(0.0, src)]
+    while h:
+        d, u = heapq.heappop(h)
+        if u in done:
+            continue
+        done.add(u)
+        for v, w in adj[u]:
+            nd = d + w
+            if nd <= cutoff and nd < dist.get(v, math.inf):
+                dist[v] = nd
+                heapq.heappush(h, (nd, v))
+    return dist
+
+
+# ---- 施設 -------------------------------------------------------------------
+class Facilities:
+    def __init__(self, facs, nlon, nlat):
+        self.ids = [f['id'] for f in facs]
+        self.lon = np.array([f['lon'] for f in facs])
+        self.lat = np.array([f['lat'] for f in facs])
+        self.cand = []       # 施設ごとの [(node, 直線距離)]
+        self.edge = []
+        for i in range(len(facs)):
+            nodes, offs, d0, edge = locate(self.lon[i], self.lat[i], nlon, nlat)
+            self.cand.append(list(zip(nodes, offs)))
+            self.edge.append(edge)
+        # 平坦化（施設番号 fidx、候補ノード fnode、直線距離 foff）
+        self.fidx = np.array([i for i, c in enumerate(self.cand) for _ in c], dtype=np.int64)
+        self.fnode = np.array([n for c in self.cand for n, _ in c], dtype=np.int64)
+        self.foff = np.array([o for c in self.cand for _, o in c], dtype=np.float64)
+
+    def walk_from_origin(self, onodes, ooffs, adj, limit):
+        """定義の式のとおり: min over (a, b) [off(O,a) + 道沿い(a,b) + off(b,F)]。{施設番号: m}（limit 以下）。"""
+        best = {}
+        for a, oa in zip(onodes, ooffs):
+            if oa > limit:
+                continue
+            D = dijkstra(adj, a, limit - oa)
+            for fi, cands in enumerate(self.cand):
+                for b, ob in cands:
+                    db = D.get(b)
+                    if db is None:
+                        continue
+                    t = oa + db + ob
+                    if t <= limit and t < best.get(fi, math.inf):
+                        best[fi] = t
+        return best
+
+
+# ---- 格子 -------------------------------------------------------------------
+def build_grid(blocks, nlon, nlat):
+    feats = blocks['features']
+    geoms = [shape(f['geometry']) for f in feats]
+    invalid = [i for i, g in enumerate(geoms) if not g.is_valid]
+    minx = min(g.bounds[0] for g in geoms)
+    miny = min(g.bounds[1] for g in geoms)
+    maxx = max(g.bounds[2] for g in geoms)
+    maxy = max(g.bounds[3] for g in geoms)
+    step_lon = GRID_STEP_M / M_PER_DEG_LON
+    step_lat = GRID_STEP_M / M_PER_DEG_LAT
+    nx = int(math.floor((maxx - minx) / step_lon)) + 1
+    ny = int(math.floor((maxy - miny) / step_lat)) + 1
+    ix, iy = np.meshgrid(np.arange(nx), np.arange(ny))
+    ix, iy = ix.ravel(), iy.ravel()
+    glon = minx + ix * step_lon
+    glat = miny + iy * step_lat
+    pts = shapely.points(glon, glat)
+    block = np.full(len(glon), -1, dtype=np.int64)
+    multi = np.zeros(len(glon), dtype=np.int64)               # 何個のポリゴンに入る（covers）か
+    for bi, g in enumerate(geoms):                             # 境界上は番号の小さい町丁目に入れる
+        shapely.prepare(g)
+        cov = shapely.covers(g, pts)
+        multi += cov
+        block[cov & (block < 0)] = bi
+    sel = block >= 0
+    ix, iy, glon, glat, block, multi = ix[sel], iy[sel], glon[sel], glat[sel], block[sel], multi[sel]
+    glon, glat, block = glon.tolist(), glat.tolist(), block.tolist()
+    shared_boundary_points = int((multi > 1).sum())
+    counts = {}
+    for b in block:
+        counts[b] = counts.get(b, 0) + 1
+    rep = 0
+    for bi, f in enumerate(feats):
+        p = f['properties']
+        if p['pop'] >= 1 and counts.get(bi, 0) == 0:           # 代表点で補う
+            glon.append(float(p['cx']))
+            glat.append(float(p['cy']))
+            block.append(bi)
+            counts[bi] = 1
+            rep += 1
+    pop = [f['properties']['pop'] for f in feats]
+    gweight = [pop[b] / counts[b] for b in block]              # 人口の重み（ok を見ない）
+    n = len(glon)
+    # 候補ノード
+    cand, edge, ok = [], [], []
+    for i in range(n):
+        nodes, offs, d0, e = locate(glon[i], glat[i], nlon, nlat)
+        cand.append(list(zip(nodes, offs)))
+        edge.append(e)
+        ok.append(1 if nodes else 0)
+    # ok を反映した重み
+    ok_counts = {}
+    for b, o in zip(block, ok):
+        ok_counts[b] = ok_counts.get(b, 0) + o
+    weight = []
+    for i in range(n):
+        b = block[i]
+        if ok_counts[b] == 0:
+            weight.append(gweight[i])                           # ok=1 の点がない町丁目は grid.weight のまま
+        else:
+            weight.append(pop[b] / ok_counts[b] if ok[i] else 0.0)
+    meta = dict(lon0=minx, lat0=miny, step_lon=step_lon, step_lat=step_lat, nx=nx, ny=ny,
+                invalid_polygons=invalid, rep_points=rep, pop_sum=sum(pop),
+                shared_boundary_points=shared_boundary_points,
+                blocks_without_ok_point=[bi for bi, c in ok_counts.items() if c == 0 and pop[bi] >= 1])
+    return dict(lon=glon, lat=glat, block=block, gweight=gweight, weight=weight, ok=ok), cand, edge, meta
+
+
+def grid_walk(grid_cand, F, mat):
+    """各格子点から GRID_MAX_M + 2 m 以内で届く施設 [[施設番号, 歩く距離]]。
+    定義の式のとおり、候補の組 (a, b) ごとに [直線 + 道沿い + 直線] を出して施設ごとに最小を取る。
+    道沿いの距離は scipy の Dijkstra（始点ごとに単独で計算）。"""
+    need = sorted({a for cands in grid_cand for a, _ in cands})
+    row_of = {}
+    cache = {}                                                  # 始点 a -> 施設の候補ノードまでの道沿い距離（平坦配列）
+    CH = 250
+    for s in range(0, len(need), CH):
+        chunk = need[s:s + CH]
+        D = csg.dijkstra(mat, directed=False, indices=chunk, limit=EXT_M)
+        for r, a in enumerate(chunk):
+            cache[a] = D[r][F.fnode]
+        del D
+    out = []
+    nf = len(F.ids)
+    for cands in grid_cand:
+        best = np.full(nf, np.inf)
+        for a, oa in cands:
+            v = oa + cache[a] + F.foff
+            np.minimum.at(best, F.fidx, v)
+        sel = np.flatnonzero(best <= EXT_M)
+        out.append([[F.ids[i], float(best[i])] for i in sel])
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--data', default='site/data')
+    ap.add_argument('--out', default='scripts/verify/out/py.json')
+    a = ap.parse_args()
+    t0 = time.time()
+
+    walk = load(os.path.join(a.data, 'walk.json'))
+    facs = load(os.path.join(a.data, 'facilities.json'))
+    blocks = load(os.path.join(a.data, 'blocks.geojson'))
+    nlon, nlat, adj, mat = build_network(walk)
+    F = Facilities(facs, nlon, nlat)
+    feats = blocks['features']
+
+    # ---- 7: 施設の候補ノード ---------------------------------------------------
+    fac_cand = dict(ids=F.ids, nodes=[[n for n, _ in c] for c in F.cand],
+                    offsetM=[[o for _, o in c] for c in F.cand], edge=F.edge)
+
+    # ---- 1〜3, 6 の入力: 地点 --------------------------------------------------
+    pts = []
+    for name in ORIGIN_BLOCKS:
+        hits = [i for i, f in enumerate(feats) if f['properties']['name'] == name]
+        assert len(hits) == 1, (name, hits)
+        p = feats[hits[0]]['properties']
+        pts.append((name, float(p['cx']), float(p['cy']), hits[0]))
+    pts.append((POINT_NAME, POINT_LON, POINT_LAT, None))
+
+    origins, walk_ext, circle_ext = [], {}, {}
+    selfcheck = 0.0
+    for name, cx, cy, bi in pts:
+        nodes, offs, d0, edge = locate(cx, cy, nlon, nlat)
+        o = dict(name=name, block=bi, lon=cx, lat=cy, nodes=nodes, offsetM=offs, d0=d0, edge=edge, walk={}, circle={})
+        ext = F.walk_from_origin(nodes, offs, adj, EXT_M) if nodes else {}
+        # 自己検証: 同じ定義を scipy の Dijkstra でも計算して一致を確かめる
+        if nodes:
+            D = csg.dijkstra(mat, directed=False, indices=nodes, limit=EXT_M)
+            best = np.full(len(F.ids), np.inf)
+            for r, oa in enumerate(offs):
+                v = oa + D[r][F.fnode] + F.foff
+                np.minimum.at(best, F.fidx, v)
+            for fi in range(len(F.ids)):
+                x = ext.get(fi)
+                y = best[fi] if best[fi] <= EXT_M else None
+                assert (x is None) == (y is None) or abs((x if x is not None else EXT_M) - (y if y is not None else EXT_M)) < 0.01, (name, fi, x, y)
+                if x is not None and y is not None:
+                    selfcheck = max(selfcheck, abs(x - y))
+        walk_ext[name] = {str(F.ids[fi]): v for fi, v in ext.items()}
+        cd = dist_m(cx, cy, F.lon, F.lat)
+        circle_ext[name] = {str(F.ids[i]): float(cd[i]) for i in range(len(F.ids)) if cd[i] <= EXT_M}
+        for m in MINUTES:
+            lim = m * SPEED
+            o['walk'][str(m)] = sorted(F.ids[fi] for fi, v in ext.items() if v <= lim)
+            o['circle'][str(m)] = sorted(int(k) for k, v in circle_ext[name].items() if v <= lim)
+        origins.append(o)
+
+    # ---- 4: 格子 ------------------------------------------------------------
+    grid, gcand, gedge, gmeta = build_grid(blocks, nlon, nlat)
+    n = len(grid['lon'])
+    gw_sum = float(np.sum(grid['weight']))
+
+    # ---- 5: 格子点ごとの届く施設 ------------------------------------------------
+    gridfac_ext = grid_walk(gcand, F, mat)
+    gridfac = [[[f, d] for f, d in lst if d <= GRID_MAX_M] for lst in gridfac_ext]
+    counts = {str(m): [sum(1 for _, d in lst if d <= m * SPEED) for lst in gridfac] for m in MINUTES}
+
+    # ---- 6: 割合 ------------------------------------------------------------
+    wp = np.array(grid['weight'])            # 人口基準
+    wa = np.array(grid['ok'], dtype=float)   # 面積基準
+    share = {}
+    for o in origins:
+        share[o['name']] = {}
+        for m in MINUTES:
+            v = len(o['walk'][str(m)])
+            c = np.array(counts[str(m)])
+            share[o['name']][str(m)] = dict(
+                value=v,
+                p_below=float(wp[c < v].sum() / wp.sum()), p_equal=float(wp[c == v].sum() / wp.sum()),
+                a_below=float(wa[c < v].sum() / wa.sum()), a_equal=float(wa[c == v].sum() / wa.sum()))
+
+    out = dict(
+        impl='py', constants=dict(M_PER_DEG_LON=M_PER_DEG_LON, M_PER_DEG_LAT=M_PER_DEG_LAT, SPEED=SPEED),
+        fac=fac_cand, origins=origins, walk_ext=walk_ext, circle_ext=circle_ext,
+        grid=dict(n=n, lon=grid['lon'], lat=grid['lat'], block=grid['block'], ok=grid['ok'],
+                  weight=grid['weight'], gweight=grid['gweight'], weight_sum=gw_sum,
+                  cand_count=[len(c) for c in gcand], edge=gedge, meta=gmeta),
+        grid_counts=counts, grid_fac=[[[f, round(d, 4)] for f, d in lst] for lst in gridfac_ext], share=share)
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    with open(a.out, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False)
+    print('nodes', len(nlon), 'facilities', len(F.ids), 'grid points', n, 'ok=1', sum(grid['ok']),
+          'weight sum', gw_sum, 'pop sum', gmeta['pop_sum'], 'invalid polygons', gmeta['invalid_polygons'],
+          'rep points', gmeta['rep_points'], 'shared-boundary points', gmeta['shared_boundary_points'])
+    print('self-check heapq vs scipy (origin->facility) max diff m', selfcheck)
+    ncand = [len(c) for c in F.cand]
+    print('facility candidates: none', sum(1 for x in ncand if x == 0), 'one', sum(1 for x in ncand if x == 1),
+          'multi', sum(1 for x in ncand if x > 1), 'max', max(ncand))
+    for o in origins:
+        print(o['name'], 'cands', len(o['nodes']), 'd0', None if o['d0'] is None else round(o['d0'], 2),
+              'walk', [len(o['walk'][str(m)]) for m in MINUTES], 'circle', [len(o['circle'][str(m)]) for m in MINUTES])
+    print('elapsed %.1fs' % (time.time() - t0))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

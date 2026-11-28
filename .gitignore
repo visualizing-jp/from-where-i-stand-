@@ -1,0 +1,7 @@
+data-src/osm/koto_highways.json
+scripts/node_check/node_modules/
+scripts/review_tmp/
+scripts/verify/out/
+notes/shots*/
+__pycache__/
+dist-artifact/
