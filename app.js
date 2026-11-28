@@ -1,0 +1,1139 @@
+/* 江東区の公共施設　俯瞰と主観
+ *
+ * 構成（このファイルを上から下へ）
+ *   1. 定数
+ *   2. 状態（state は1つのオブジェクト。変えるときは setState(patch)、すると render() が走る）
+ *   3. 要素と地図の入れ物（レイヤー）
+ *   4. データの読み込み
+ *   5. 地図：配置（layout）、描画（drawGeometry）、拡大・移動（zoom と camera）
+ *   6. render()：renderHeader / syncLayout / renderFilter / renderCamera /
+ *        renderOverviewMap / renderOverviewPanel /
+ *        renderSubjectiveMap / renderSubjectivePanel
+ *      主観視点のパネルは renderCircle（円との比較）、renderCompare（区内全体との比較）、renderList（一覧）
+ *   7. 入力（ボタン、キー、地図のクリック）
+ *   8. 起動
+ *
+ * 画面仕様 v0.2（notes/ui-spec.md）に合わせた構成：
+ *   - 見出しの数字は #sec-headline の1か所だけ。俯瞰も主観も同じ要素に書く（同じ位置・同じ大きさ）。
+ *   - パネルの順は 見出しの数字 → #sec-circle → #subj-compare → #sec-filter → #subj-list。
+ *   - 絞り込みのボタンは1組だけ。俯瞰は横棒つき、主観は小さなボタンの折り返し（CSS が body[data-view] で切り替える）。
+ *   - 計算の入口は window.KotoApp（末尾）。getFacilityMask()は絞り込み後の 0/1 の Uint8Array。
+ *   - 地図に描くものは layers.roads（道）と layers.subjective（点・円）。どちらも拡大・移動の g の中にあり、
+ *     座標は projection([lon, lat]) の値。点の r は 1/k 倍、線は vector-effect: non-scaling-stroke。
+ */
+(function () {
+  'use strict';
+
+  // ---------- 1. 定数 ----------
+
+  const URLS = {
+    facilities: 'data/facilities.json',
+    blocks: 'data/blocks.geojson',
+    ward: 'data/ward.geojson',
+    neighbors: 'data/neighbors.geojson',
+    walk: 'data/walk.json'
+  };
+
+  // 距離の式は notes/data-contract.md と同じ（walk.js が入るまでの、地図の拡大用）
+  const M_PER_DEG_LON = 111320 * Math.cos(35.65 * Math.PI / 180);
+  const M_PER_DEG_LAT = 110940;
+  const SPEED_M_PER_MIN = 80;
+
+  const MINUTE_CHOICES = [5, 10, 15];
+
+  const PRESET_NAMES = [
+    '亀戸二丁目', '大島六丁目', '北砂五丁目',
+    '東陽四丁目', '門前仲町一丁目', '南砂二丁目',
+    '豊洲五丁目', '東雲一丁目', '有明一丁目'
+  ];
+
+  const QUESTIONS = {
+    overview: { who: '行政の問い', text: '施設の配置に偏りはないか' },
+    subjective: { who: '住民の問い', text: '私の近くに何があるか' }
+  };
+
+  // 周辺の市区町村のうち、名前を地図に添えるもの（画面内に代表点が入るものだけ描く）
+  const LABEL_NEIGHBORS = new Set(['中央区', '港区', '墨田区', '江戸川区', '品川区', '台東区', '大田区']);
+
+  const GRID_STEP_M = 100;       // 区内全体との比較に使う格子点の間隔
+  const GRID_MAX_M = 1200;       // gridReach の上限（15分 × 80 m）
+  const NO_ROAD_TEXT = 'この近くに歩ける道のデータがありません';
+  const BASIS_CHOICES = [
+    { key: 'pop', label: '人口' },
+    { key: 'area', label: '面積' }
+  ];
+
+  const CLICK_DISTANCE = 4;      // d3.zoom：このピクセル数までの動きはクリック（地点の選択）として扱う
+  const ANIM_MS = 600;
+  const fmt = (n) => Number(n).toLocaleString('ja-JP');
+
+  // ---------- 2. 状態 ----------
+
+  const state = {
+    view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）
+    cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
+    minutes: 10,           // 徒歩の分数（5 | 10 | 15）
+    point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルは常に「ある住所」
+    basis: 'pop'           // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
+  };
+
+  // 読み込んだデータ
+  const data = {
+    facilities: [],        // facilities.json（配列の添字 = id - 1）
+    blocks: null,          // blocks.geojson
+    ward: null,            // ward.geojson
+    neighbors: null,       // neighbors.geojson
+    catList: [],           // [{name, count}] 件数の多い順
+    presets: []            // [{name, lon, lat}]
+  };
+
+  let loaded = false;
+
+  // 主観視点の計算の入れ物（afterDataLoaded で埋める）
+  const walk = {
+    graph: null,           // KotoWalk.createGraph の結果
+    snap: null,            // KotoWalk.snapFacilities の結果
+    grid: null,            // KotoWalk.buildGrid の結果
+    gridReach: null,       // KotoWalk.gridReach の結果（上限 GRID_MAX_M）。重みは gridReach.weight（人口）と gridReach.ok（面積）
+    gridStatus: 'idle',    // 'idle' | 'computing' | 'ready' | 'error'
+    error: null            // 読み込み・計算の失敗の説明
+  };
+  let subjCache = null;    // 地点と分数ごとの計算結果（絞り込みでは計算し直さない）
+  let layoutVersion = 0;   // layout() のたびに増える（道の線の座標を作り直す目印）
+  let roadsKey = null;
+  let listKey = null;
+  let compareWidth = 0;
+  let tooltipPinned = false;  // 施設の点をクリックして出した説明（ほかを重ねるまで残す）
+
+  // ---------- 3. 要素と地図の入れ物 ----------
+
+  const $ = (id) => document.getElementById(id);
+  const mapEl = $('map');
+  const svg = d3.select('#map-svg');
+  const tooltip = $('tooltip');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const narrow = window.matchMedia('(max-width: 799px)');
+
+  // 描く順（下から上）。gZoom の中が拡大・移動の対象
+  const gZoom = svg.append('g').attr('id', 'zoom-root');
+  const layers = {
+    neighbors: gZoom.append('g').attr('id', 'layer-neighbors'),
+    blocks: gZoom.append('g').attr('id', 'layer-blocks'),
+    roads: gZoom.append('g').attr('id', 'layer-roads'),             // 主観視点：歩いて届く道
+    facilities: gZoom.append('g').attr('id', 'layer-facilities'),   // 俯瞰視点：施設の点
+    subjective: gZoom.append('g').attr('id', 'layer-subjective'),   // 主観視点：円・届く施設の点
+    labels: gZoom.append('g').attr('id', 'layer-labels'),
+    marker: gZoom.append('g').attr('id', 'layer-marker')
+  };
+
+  let W = 0, H = 0;
+  let projection = d3.geoMercator();
+  let path = d3.geoPath(projection);
+  let transform = d3.zoomIdentity;
+  let cameraKey = null;
+
+  let blockSel = null, facilitySel = null, neighborLabelSel = null;
+  let markerSel = null;
+
+  // ---------- 4. データの読み込み ----------
+
+  function loadJSON(url) {
+    return fetch(url).then((r) => {
+      if (!r.ok) throw new Error(url + ' (' + r.status + ')');
+      return r.json();
+    });
+  }
+
+  function load() {
+    return Promise.all([
+      loadJSON(URLS.facilities), loadJSON(URLS.blocks),
+      loadJSON(URLS.ward), loadJSON(URLS.neighbors)
+    ]).then(([facilities, blocks, ward, neighbors]) => {
+      data.facilities = facilities;
+      data.blocks = blocks;
+      data.ward = ward;
+      data.neighbors = neighbors;
+
+      const counts = d3.rollup(facilities, (v) => v.length, (d) => d.cat);
+      data.catList = Array.from(counts, ([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count);
+      state.cats = new Set(data.catList.map((c) => c.name));
+
+      const byName = new Map(blocks.features.map((f) => [f.properties.name, f.properties]));
+      data.presets = PRESET_NAMES.filter((n) => byName.has(n))
+        .map((n) => ({ name: n, lon: byName.get(n).cx, lat: byName.get(n).cy }));
+    });
+  }
+
+  // 読み込み後に1回だけ呼ぶ。最初の描画のあとで、歩行者ネットワークを読み込んで計算の下ごしらえをする。
+  // 重い格子点の計算（gridReach、約0.9秒）は、「区内全体を計算中」を画面に出してから始める。
+  function afterDataLoaded() {
+    if (typeof KotoWalk === 'undefined') {
+      walk.error = '計算モジュール（walk.js）を読み込めませんでした。';
+      render();
+      return;
+    }
+    loadJSON(URLS.walk).then((json) => {
+      walk.graph = KotoWalk.createGraph(json);
+      walk.snap = KotoWalk.snapFacilities(walk.graph, data.facilities);
+      walk.grid = KotoWalk.buildGrid(data.blocks, GRID_STEP_M);
+      walk.gridStatus = 'computing';
+      render();              // 地点の計算はすぐ使える。比較の欄は「区内全体を計算中」
+      // 画面に描いたあとで、重い計算を始める
+      requestAnimationFrame(() => setTimeout(() => {
+        try {
+          walk.gridReach = KotoWalk.gridReach(walk.graph, walk.snap, walk.grid, GRID_MAX_M);
+          walk.gridStatus = 'ready';
+        } catch (err) {
+          walk.gridStatus = 'error';
+          console.error(err);
+        }
+        render();
+      }, 30));
+    }).catch((err) => {
+      walk.error = '歩行者ネットワークを読み込めませんでした（' + err.message + '）。';
+      console.error(err);
+      render();
+    });
+  }
+
+  // ---------- 5. 地図 ----------
+
+  const zoom = d3.zoom()
+    .scaleExtent([1, 80])
+    .clickDistance(CLICK_DISTANCE)
+    .on('zoom', (event) => {
+      transform = event.transform;
+      applyTransform();
+    });
+
+  svg.call(zoom).on('dblclick.zoom', null);
+
+  // 施設の点のホバー（強調とツールチップ）とクリック（説明を出す。地点は動かさない）
+  function bindFacilityDot(sel, infoFor) {
+    sel
+      .on('pointerenter', function (event, d) {
+        d3.select(this).classed('is-hover', true);
+        const info = infoFor(d, false);
+        showTooltip(event, info.title, info.sub);
+      })
+      .on('pointermove', (event) => moveTooltip(event))
+      .on('pointerleave', function () {
+        d3.select(this).classed('is-hover', false);
+        if (!tooltipPinned) hideTooltip();
+      })
+      .on('click', function (event, d) {
+        event.stopPropagation();          // 地図のクリック（地点の選択）にはしない
+        const info = infoFor(d, true);
+        showTooltip(event, info.title, info.sub, true);
+      });
+  }
+
+  function buildMap() {
+    layers.neighbors.selectAll('path').data(data.neighbors.features).join('path')
+      .attr('class', 'neighbor');
+
+    blockSel = layers.blocks.selectAll('path').data(data.blocks.features).join('path')
+      .attr('class', 'chome')
+      .on('pointerenter', function (event, d) {
+        d3.select(this).classed('is-hover', true);
+        showTooltip(event, d.properties.name, '人口 ' + fmt(d.properties.pop) + ' 人');
+      })
+      .on('pointermove', (event) => moveTooltip(event))
+      .on('pointerleave', function () {
+        d3.select(this).classed('is-hover', false);
+        if (!tooltipPinned) hideTooltip();
+      });
+
+    // 区の外形（ward）の線は描かない（海の上まで広がるため）。ward は投影の範囲決めにだけ使う
+
+    facilitySel = layers.facilities.selectAll('circle').data(data.facilities, (d) => d.id).join('circle')
+      .attr('class', 'facility');
+    bindFacilityDot(facilitySel, (d, full) => ({
+      title: d.name,
+      sub: d.sub + '（' + d.cat + '）' + (full ? '\n' + d.addr : '')
+    }));
+
+    const labelData = data.neighbors.features.filter((f) => LABEL_NEIGHBORS.has(f.properties.name));
+    neighborLabelSel = layers.labels.selectAll('text').data(labelData).join('text')
+      .attr('class', 'neighbor-label')
+      .text((d) => d.properties.name);
+
+    markerSel = layers.marker.append('g').attr('class', 'marker').attr('display', 'none');
+    markerSel.append('circle').attr('class', 'marker-ring').attr('r', 9);
+    markerSel.append('circle').attr('class', 'marker-dot').attr('r', 3.5);
+    markerSel.append('text').attr('class', 'marker-label').attr('y', 6).text('ある住所');
+  }
+
+  // 画面の大きさに合わせて投影を決める
+  function layout() {
+    const rect = mapEl.getBoundingClientRect();
+    W = Math.max(1, Math.round(rect.width));
+    H = Math.max(1, Math.round(rect.height));
+    svg.attr('viewBox', '0 0 ' + W + ' ' + H);
+
+    const pad = Math.min(W, H) < 500 ? 14 : 30;
+    projection = d3.geoMercator().fitExtent([[pad, pad], [W - pad, H - pad]], data.ward);
+    path = d3.geoPath(projection);
+    layoutVersion++;
+
+    zoom.extent([[0, 0], [W, H]])
+      .translateExtent([[-W * 0.25, -H * 0.25], [W * 1.25, H * 1.25]]);
+  }
+
+  function drawGeometry() {
+    layers.neighbors.selectAll('path').attr('d', path);
+    blockSel.attr('d', path);
+
+    facilitySel.each(function (d) {
+      const p = projection([d.lon, d.lat]);
+      this.setAttribute('cx', p[0].toFixed(2));
+      this.setAttribute('cy', p[1].toFixed(2));
+    });
+
+    // 周辺の区の名前：画面の中に代表点があるものだけ
+    neighborLabelSel.each(function (d) {
+      const c = path.centroid(d);
+      const inside = isFinite(c[0]) && c[0] > 40 && c[0] < W - 40 && c[1] > 24 && c[1] < H - 24;
+      this.setAttribute('display', inside ? null : 'none');
+      this.setAttribute('x', c[0]);
+      this.setAttribute('y', c[1]);
+    });
+
+    applyTransform();
+  }
+
+  // 拡大率が変わっても、点・文字・印の画面上の大きさを保つ
+  function applyTransform() {
+    const k = transform.k;
+    gZoom.attr('transform', transform.toString());
+
+    const r = (Math.min(9, 3.4 * Math.pow(k, 0.3)) / k).toFixed(4);
+    if (facilitySel) facilitySel.attr('r', r);
+    layers.subjective.selectAll('circle.subj-dot').attr('r', r);
+    if (neighborLabelSel) neighborLabelSel.attr('font-size', (13 / k).toFixed(4));
+
+    placeMarker();
+  }
+
+  function placeMarker() {
+    if (!markerSel || !state.point) return;
+    const p = projection([state.point.lon, state.point.lat]);
+    const k = transform.k;
+    markerSel.attr('transform', 'translate(' + p[0] + ',' + p[1] + ') scale(' + (1 / k).toFixed(5) + ')');
+    // 右端に近いときは、ラベルを印の左側に出す
+    const screenX = transform.applyX(p[0]);
+    const flip = screenX > W - 130;
+    markerSel.select('.marker-label')
+      .attr('x', flip ? -16 : 16)
+      .attr('text-anchor', flip ? 'end' : 'start');
+  }
+
+  // カメラ：俯瞰は区全体、主観は選んだ地点を中心に、円（半径 = 分数 × 80 m）が収まる倍率
+  function cameraTarget() {
+    if (state.view === 'subjective' && state.point) {
+      const radiusM = state.minutes * SPEED_M_PER_MIN;
+      const c = projection([state.point.lon, state.point.lat]);
+      const e = projection([state.point.lon + radiusM / M_PER_DEG_LON, state.point.lat]);
+      const rPx = Math.abs(e[0] - c[0]);
+      const k = Math.max(1, Math.min(60, 0.42 * Math.min(W, H) / rPx));
+      return d3.zoomIdentity.translate(W / 2 - c[0] * k, H / 2 - c[1] * k).scale(k);
+    }
+    return d3.zoomIdentity;
+  }
+
+  function applyCamera(animate) {
+    const t = cameraTarget();
+    if (animate && !reducedMotion.matches) {
+      svg.transition().duration(ANIM_MS).ease(d3.easeCubicInOut).call(zoom.transform, t);
+    } else {
+      svg.interrupt().call(zoom.transform, t);
+    }
+  }
+
+  function currentCameraKey() {
+    if (state.view === 'overview') return 'overview';
+    if (!state.point) return 'subjective-none';
+    return ['subjective', state.point.lon, state.point.lat, state.minutes].join('|');
+  }
+
+  // ツールチップ（pin = true は、施設の点をクリックして出した説明。ほかを重ねるまで残す）
+  function showTooltip(event, title, sub, pin) {
+    tooltipPinned = !!pin;
+    tooltip.innerHTML = '';
+    const s = document.createElement('strong');
+    s.textContent = title;
+    tooltip.appendChild(s);
+    if (sub) {
+      const u = document.createElement('span');
+      u.className = 't-sub';
+      u.textContent = sub;      // 改行（\n）はそのまま複数行で出る
+      tooltip.appendChild(u);
+    }
+    tooltip.hidden = false;
+    placeTooltip(event);
+  }
+
+  function placeTooltip(event) {
+    const [x, y] = d3.pointer(event, mapEl);
+    const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+    let left = x + 14, top = y + 16;
+    if (left + w > W - 6) left = x - w - 14;
+    if (top + h > H - 6) top = y - h - 12;
+    tooltip.style.left = Math.max(4, left) + 'px';
+    tooltip.style.top = Math.max(4, top) + 'px';
+  }
+
+  function moveTooltip(event) {
+    if (!tooltipPinned) placeTooltip(event);
+  }
+
+  function hideTooltip() {
+    tooltipPinned = false;
+    tooltip.hidden = true;
+  }
+
+  // 重ねたときの強調表示とツールチップを消す（再描画のあと、地図のクリックのあと）
+  function clearHover() {
+    hideTooltip();
+    svg.selectAll('.is-hover').classed('is-hover', false);
+  }
+
+  // ---------- 6. 描画 ----------
+
+  function setState(patch) {
+    Object.assign(state, patch);
+    render();
+  }
+
+  function render() {
+    if (!loaded) return;
+    clearHover();
+    renderHeader();
+    syncLayout();            // 操作の帯の出入りで地図の大きさが変わったら、投影を作り直す
+    renderFilter();
+    renderCamera();
+    if (state.view === 'overview') {
+      renderOverviewMap();
+      renderOverviewPanel();
+    } else {
+      renderSubjectiveMap();
+      renderSubjectivePanel();
+    }
+  }
+
+  // 地図の大きさが変わっていたら、投影と描画を作り直す（カメラは動かさない）。変えたとき true
+  function syncLayout() {
+    const rect = mapEl.getBoundingClientRect();
+    if (Math.round(rect.width) === W && Math.round(rect.height) === H) return false;
+    layout();
+    drawGeometry();
+    return true;
+  }
+
+  function isVisible(d) { return state.cats.has(d.cat); }
+
+  function visibleCount() {
+    let n = 0;
+    for (const d of data.facilities) if (isVisible(d)) n++;
+    return n;
+  }
+
+  // 絞り込み後の施設を 1、それ以外を 0 にした配列（添字は facilities の添字）
+  function getFacilityMask() {
+    const mask = new Uint8Array(data.facilities.length);
+    data.facilities.forEach((d, i) => { if (isVisible(d)) mask[i] = 1; });
+    return mask;
+  }
+
+  function renderHeader() {
+    const subj = state.view === 'subjective';
+    document.body.dataset.view = state.view;
+    document.querySelectorAll('.switch button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.view === state.view));
+    });
+    const q = QUESTIONS[state.view];
+    $('question-who').textContent = q.who;
+    $('question-text').textContent = q.text;
+    document.title = '江東区の公共施設　俯瞰と主観（' + (subj ? '主観' : '俯瞰') + '）';
+
+    $('subj-bar').hidden = !subj;
+    $('map-guide').hidden = !(subj && !state.point);
+
+    // 地図の左上のボタン：俯瞰は「全体」、主観は「地点」
+    const reset = $('zoom-reset');
+    reset.textContent = subj ? '地点' : '全体';
+    reset.setAttribute('aria-label', subj ? '選んだ地点と円が収まる表示に戻す' : '区全体を表示');
+    reset.disabled = subj && !state.point;
+  }
+
+  // 大区分のボタンに出す件数。
+  //   俯瞰視点、または主観視点で地点が未選択（地図に全施設を出している）のとき：区全体の件数
+  //   主観視点で地点が選ばれているとき：その地点から歩いて届く施設の内訳
+  //     （絞り込みの選択にかかわらず数える。選んでいる大区分の件数を足すと、見出しの数字になる）
+  function catCounts() {
+    const s = state.view === 'subjective' ? computeSubjective() : null;
+    if (!s) return { scope: 'ward', get: (d) => d.count };
+    const by = new Map();
+    if (s.meters) {
+      data.facilities.forEach((f, i) => {
+        if (isFinite(s.meters[i])) by.set(f.cat, (by.get(f.cat) || 0) + 1);
+      });
+    }
+    return { scope: 'reach', get: (d) => by.get(d.name) || 0 };
+  }
+
+  function renderFilter() {
+    const c = catCounts();
+    const btn = d3.select('#filter-list').selectAll('button.cat')
+      .attr('aria-pressed', (d) => String(state.cats.has(d.name)))
+      .classed('is-zero', (d) => c.scope === 'reach' && c.get(d) === 0);
+    btn.select('.count')
+      .text((d) => fmt(c.get(d)))
+      .attr('aria-label', (d) => c.get(d) + '件');
+    // 件数が何の数かを見出しに添える（主観視点のみ）
+    $('filter-note').textContent = state.view !== 'subjective' ? ''
+      : (c.scope === 'reach' ? '（届く施設の内訳）' : '（区全体の件数）');
+  }
+
+  // 視点・地点・分数が変わったときだけカメラを動かす（絞り込みでは動かさない）
+  function renderCamera() {
+    const key = currentCameraKey();
+    if (key !== cameraKey) {
+      const first = cameraKey === null;
+      cameraKey = key;
+      applyCamera(!first);
+    }
+  }
+
+  // 見出しの数字（俯瞰・主観で同じ要素）
+  function showHeadline(lead, num, sub) {
+    $('headline-lead').hidden = false;
+    $('headline-lead').textContent = lead;
+    $('headline-figure').hidden = false;
+    $('headline-num').textContent = num;
+    $('headline-sub').textContent = sub || '';
+    $('headline-msg').hidden = true;
+  }
+
+  // 数字の代わりに案内・警告を出す（地点が未選択、道がない、読み込み中、失敗）
+  function showHeadlineMessage(text, cls) {
+    $('headline-lead').hidden = true;
+    $('headline-figure').hidden = true;
+    $('headline-sub').textContent = '';
+    const m = $('headline-msg');
+    m.hidden = false;
+    m.className = 'subj-message' + (cls ? ' ' + cls : '');
+    m.textContent = text;
+  }
+
+  // --- 俯瞰視点 ---
+
+  function renderOverviewMap() {
+    layers.facilities.attr('display', null);
+    layers.roads.attr('display', 'none');
+    layers.subjective.attr('display', 'none');
+    layers.subjective.selectAll('*').remove();
+    layers.roads.selectAll('*').remove();
+    roadsKey = null;
+    facilitySel.classed('is-dim', false).attr('display', (d) => (isVisible(d) ? null : 'none'));
+    renderMarker();
+  }
+
+  function renderOverviewPanel() {
+    showHeadline('表示している施設', fmt(visibleCount()),
+      '全 ' + fmt(data.facilities.length) + ' 件のうち、選んだ大区分の施設');
+    $('sec-circle').hidden = true;
+    $('subj-compare').hidden = true;
+    $('subj-list').hidden = true;
+    listKey = null;
+    $('sec-note').hidden = false;
+    $('overview-note').textContent = state.point
+      ? '印は、選んだ地点「ある住所」です。主観視点（2）で、ここから歩いて届く施設を見られます。'
+      : '地図をクリックすると、その地点を「ある住所」にして主観視点に切り替えます。';
+  }
+
+  // --- 主観視点 ---
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+
+  // 地点と分数ごとの計算。絞り込みでは変わらないので、地点か分数が変わったときだけ計算し直す（1ミリ秒未満）。
+  // 返す値：{key, point, maxM, loc, noRoad, straight, meters, segs}
+  //   loc         = graph.locate の結果（地点の候補ノードと直線距離。候補がないとき noRoad）
+  //   straight[i] = 地点から施設 i までの直線距離（m）
+  //   meters[i]   = 歩く距離（m）。届かないとき Infinity（地点の近くに歩ける道がないときは null）
+  //   segs        = 歩いて届く道の線分 [lon1, lat1, lon2, lat2, ...]（null のことがある）
+  function computeSubjective() {
+    const p = state.point;
+    if (!p || !walk.graph) return null;
+    const key = p.lon + '|' + p.lat + '|' + state.minutes;
+    if (subjCache && subjCache.key === key) return subjCache;
+
+    const maxM = state.minutes * SPEED_M_PER_MIN;
+    const loc = walk.graph.locate(p.lon, p.lat);
+    const noRoad = loc.nodes.length === 0;       // 150 m 以内に歩ける道（ノード）がない
+    const straight = new Float64Array(data.facilities.length);
+    data.facilities.forEach((d, i) => { straight[i] = KotoWalk.distM(p.lon, p.lat, d.lon, d.lat); });
+
+    let meters = null, segs = null;
+    if (!noRoad) {
+      // 候補ノードすべてを始点にした探索。dist は出発点からの距離（直線の距離を含む）で、そのまま道の描画と施設の距離に使う
+      const res = walk.graph.reachFrom(loc, maxM);
+      meters = KotoWalk.facilityMetersFromDist(walk.snap, res.dist, maxM);
+      segs = walk.graph.reachedSegments(res.dist, maxM);
+    }
+    subjCache = { key, point: p, maxM, loc, noRoad, straight, meters, segs };
+    return subjCache;
+  }
+
+  // 絞り込みを反映した、届く施設と円の中の施設
+  //   reached: [{i, d, m}] 歩く距離 m の短い順
+  //   inCircle: 円の中（直線距離 ≦ maxM、または歩いて届く）にある施設の数
+  //   hollow: [{i, d, m: Infinity}] 円の中にあるが、道沿いでは届かない施設
+  function summarize(s) {
+    const mask = getFacilityMask();
+    const reached = [], hollow = [];
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue;
+      const d = data.facilities[i];
+      const m = s.meters ? s.meters[i] : Infinity;
+      if (isFinite(m)) reached.push({ i, d, m });
+      else if (s.straight[i] <= s.maxM) hollow.push({ i, d, m });
+    }
+    reached.sort((a, b) => a.m - b.m || a.i - b.i);
+    return { mask, reached, hollow, inCircle: reached.length + hollow.length };
+  }
+
+  const walkMinutes = (m) => Math.max(1, Math.ceil(m / SPEED_M_PER_MIN));
+
+  // 直線距離の円（半径 = 分数 × 80 m）。distM と同じ式で、緯度経度に直した点を結ぶ
+  function circlePath(point, radiusM) {
+    const n = 96;
+    let dstr = '';
+    for (let j = 0; j < n; j++) {
+      const th = 2 * Math.PI * j / n;
+      const q = projection([point.lon + radiusM * Math.cos(th) / M_PER_DEG_LON,
+                            point.lat + radiusM * Math.sin(th) / M_PER_DEG_LAT]);
+      dstr += (j ? 'L' : 'M') + q[0].toFixed(2) + ',' + q[1].toFixed(2);
+    }
+    return dstr + 'Z';
+  }
+
+  function roadsPath(segs) {
+    const parts = [];
+    for (let j = 0; j < segs.length; j += 4) {
+      const a = projection([segs[j], segs[j + 1]]);
+      const b = projection([segs[j + 2], segs[j + 3]]);
+      parts.push('M' + a[0].toFixed(1) + ',' + a[1].toFixed(1) + 'L' + b[0].toFixed(1) + ',' + b[1].toFixed(1));
+    }
+    return parts.join('');
+  }
+
+  // 主観視点の点の説明（full = true はクリックしたとき。所在地を足す）
+  function dotInfo(item, s, reached, full) {
+    const d = item.d;
+    const walkLine = reached
+      ? '歩いて約' + walkMinutes(item.m) + '分（' + fmt(Math.round(item.m)) + ' m）'
+      : '直線 ' + fmt(Math.round(s.straight[item.i])) + ' m だが、道沿いでは届かない';
+    return {
+      title: d.name,
+      sub: d.sub + '（' + d.cat + '）' + (full ? '\n' + d.addr : '') + '\n' + walkLine
+    };
+  }
+
+  function renderSubjectiveMap() {
+    const noPoint = !state.point;
+    // 地点を選ぶ前は、全施設を薄く表示する（絞り込みは反映）。選んだあとは、届く施設だけを layers.subjective に描く
+    layers.facilities.attr('display', noPoint ? null : 'none');
+    facilitySel.classed('is-dim', noPoint).attr('display', (d) => (isVisible(d) ? null : 'none'));
+    layers.roads.attr('display', null);
+    layers.subjective.attr('display', null);
+    renderMarker();
+
+    const s = computeSubjective();
+    layers.subjective.selectAll('*').remove();
+    if (!s) {
+      layers.roads.selectAll('*').remove();
+      roadsKey = null;
+      return;
+    }
+
+    // 歩いて届く道。座標は地点・分数・画面の大きさが変わったときだけ作り直す
+    const rk = s.key + '|' + layoutVersion;
+    if (rk !== roadsKey) {
+      roadsKey = rk;
+      layers.roads.selectAll('*').remove();
+      if (s.segs && s.segs.length) {
+        layers.roads.append('path').attr('class', 'walk-roads').attr('d', roadsPath(s.segs));
+      }
+    }
+
+    // 直線距離の円（破線）
+    layers.subjective.append('path').attr('class', 'subj-circle').attr('d', circlePath(s.point, s.maxM));
+    if (s.noRoad) return;
+
+    // 円の中にあるが道沿いでは届かない施設（白抜き）→ 届く施設（緑）の順に重ねる
+    const sm = summarize(s);
+    const addDots = (items, cls, reached) => {
+      const sel = layers.subjective.append('g').attr('class', cls).selectAll('circle').data(items).join('circle')
+        .attr('class', 'subj-dot')
+        .attr('cx', (it) => projection([it.d.lon, it.d.lat])[0].toFixed(2))
+        .attr('cy', (it) => projection([it.d.lon, it.d.lat])[1].toFixed(2));
+      bindFacilityDot(sel, (it, full) => dotInfo(it, s, reached, full));
+    };
+    addDots(sm.hollow, 'subj-hollow', false);
+    addDots(sm.reached, 'subj-reached', true);
+    applyTransform();     // 点の大きさを、いまの拡大率に合わせる
+  }
+
+  function renderSubjectivePanel() {
+    $('sec-note').hidden = true;
+
+    d3.select('#subj-presets').selectAll('button')
+      .attr('aria-pressed', (d) => String(!!state.point && state.point.preset === d.name));
+    d3.select('#subj-minute-btns').selectAll('button')
+      .attr('aria-pressed', (d) => String(state.minutes === d));
+
+    const circle = $('sec-circle'), compare = $('subj-compare'), list = $('subj-list');
+    const s = computeSubjective();
+    let msg = null;
+    if (walk.error) msg = [walk.error, 'is-error'];
+    else if (!state.point) msg = ['地図をクリックするか、上の地点を選んでください', ''];
+    else if (!walk.graph) msg = ['歩ける道のデータを読み込み中', ''];
+    else if (s.noRoad) msg = [NO_ROAD_TEXT, 'is-warn'];
+    if (msg) {
+      showHeadlineMessage(msg[0], msg[1]);
+      circle.hidden = true; compare.hidden = true; list.hidden = true;
+      listKey = null;
+      return;
+    }
+
+    const sm = summarize(s);
+    showHeadline('歩いて' + state.minutes + '分で届く施設', fmt(sm.reached.length), '');
+    renderCircle(circle, s, sm);
+    renderCompare(compare, s, sm);
+    renderList(list, s, sm);
+  }
+
+  // 円との比較：直線距離の円の中の施設数と、道沿いでは届かない施設数。その下に凡例
+  function renderCircle(slot, s, sm) {
+    slot.hidden = false;
+    const p = el('p', 'circle-line');
+    p.append('直線距離 ' + fmt(s.maxM) + ' m の円の中には ');
+    p.appendChild(el('strong', null, fmt(sm.inCircle)));
+    p.append(' 施設');
+    if (sm.hollow.length) {
+      p.append('。うち ');
+      p.appendChild(el('strong', null, fmt(sm.hollow.length)));
+      p.append(' 施設は、道沿いでは' + state.minutes + '分で届かない');
+    } else if (sm.inCircle > 0) {
+      p.append('。すべて、道沿いでも' + state.minutes + '分で届く');
+    }
+
+    const legend = el('p', 'legend');
+    const item = (keyCls, text) => {
+      const k = el('span', 'legend-item');
+      k.appendChild(el('span', 'key ' + keyCls));
+      k.append(text);
+      return k;
+    };
+    legend.append(item('key-reached', '歩いて届く'), item('key-hollow', '円の中だが届かない'), item('key-road', '歩いて届く道'), item('key-circle', '直線距離の円'));
+    slot.replaceChildren(p, legend);
+  }
+
+  // 届く施設の一覧：歩く分数の短い順
+  function renderList(slot, s, sm) {
+    slot.hidden = false;
+    const key = s.key + '|' + Array.from(state.cats).sort().join(',');
+    if (key === listKey && slot.firstChild) return;
+    listKey = key;
+
+    const h = el('h2', null, '届く施設の一覧');
+    h.appendChild(el('span', 'h-note', '（歩く分数の短い順・' + fmt(sm.reached.length) + ' 件）'));
+    if (!sm.reached.length) {
+      slot.replaceChildren(h, el('p', 'subj-message', '歩いて' + state.minutes + '分で届く施設はありません。'));
+      return;
+    }
+    const ul = el('ul', 'reach-list');
+    ul.tabIndex = 0;
+    ul.setAttribute('aria-label', '届く施設の一覧');
+    for (const it of sm.reached) {
+      const li = el('li');
+      const t = el('span', 'rl-min', walkMinutes(it.m) + '分');
+      t.title = '約 ' + fmt(Math.round(it.m)) + ' m';
+      li.append(t, el('span', 'rl-name', it.d.name + '（' + it.d.sub + '）'));
+      ul.appendChild(li);
+    }
+    slot.replaceChildren(h, ul);
+  }
+
+  // --- 区内全体との比較 ---
+
+  // 比較の欄の骨組みは1回だけ作る（基準のボタンのフォーカスを、描き直しで失わないため）
+  function buildCompare() {
+    const slot = $('subj-compare');
+    slot.hidden = true;
+    slot.replaceChildren();
+
+    const head = el('div', 'compare-head');
+    head.appendChild(el('h2', null, '区内全体との比較'));
+    const grp = el('div', 'basis');
+    grp.id = 'compare-basis';
+    grp.setAttribute('role', 'group');
+    grp.setAttribute('aria-label', '比較の基準');
+    grp.appendChild(el('span', 'basis-label', '基準'));
+    for (const c of BASIS_CHOICES) {
+      const b = el('button', null, c.label);
+      b.type = 'button';
+      b.dataset.basis = c.key;
+      b.addEventListener('click', () => setState({ basis: c.key }));
+      grp.appendChild(b);
+    }
+    head.appendChild(grp);
+
+    const wait = el('p', 'subj-message compare-wait', '区内全体を計算中');
+    wait.id = 'compare-wait';
+    wait.setAttribute('role', 'status');
+    const empty = el('p', 'subj-message compare-empty', '大区分を1つ以上選ぶと、比較を表示します');
+    empty.id = 'compare-empty';
+
+    const body = el('div', 'compare-body');
+    body.id = 'compare-body';
+    const sentence = el('p', 'compare-sentence');
+    sentence.id = 'compare-sentence';
+    sentence.setAttribute('aria-live', 'polite');
+    const chart = el('div', 'compare-chart');
+    chart.id = 'compare-chart';
+    body.append(sentence, chart);
+
+    slot.append(head, wait, empty, body);
+
+    // 欄の幅が変わったら、図を描き直す（フォントの大きさを保つため、図の座標は実際の幅で作る）
+    if (window.ResizeObserver) {
+      new ResizeObserver(() => {
+        if (!loaded || state.view !== 'subjective' || slot.hidden) return;
+        const w = Math.round(slot.clientWidth);
+        if (w > 0 && Math.abs(w - compareWidth) > 1) render();
+      }).observe(slot);
+    }
+  }
+
+  // 'wait'（計算中・失敗）| 'empty'（大区分が未選択）| 'body'（文と図）
+  function setCompareMode(mode) {
+    $('compare-wait').hidden = mode !== 'wait';
+    $('compare-empty').hidden = mode !== 'empty';
+    $('compare-body').hidden = mode !== 'body';
+    $('compare-basis').hidden = mode !== 'body';
+  }
+
+  // 割合（0〜1）を整数の % で書く。0 より大きく 0.5% 未満は「1%未満」、99.5% 以上 100% 未満は「99%超」
+  function pctText(share) {
+    const p = share * 100;
+    if (p >= 100 - 1e-9) return '100%';
+    if (p <= 0) return '0%';
+    if (p < 0.5) return '1%未満';
+    if (p >= 99.5) return '99%超';
+    return Math.round(p) + '%';
+  }
+
+  function renderCompare(slot, s, sm) {
+    slot.hidden = false;
+    if (walk.gridStatus === 'error') {
+      $('compare-wait').textContent = '区内全体の計算に失敗しました。';
+      setCompareMode('wait');
+      return;
+    }
+    if (walk.gridStatus !== 'ready') {
+      $('compare-wait').textContent = '区内全体を計算中';
+      setCompareMode('wait');
+      return;
+    }
+    if (sm.mask.indexOf(1) < 0) {                // 大区分が1つも選ばれていない
+      setCompareMode('empty');
+      return;
+    }
+    setCompareMode('body');
+
+    slot.querySelectorAll('.basis button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.basis === state.basis));
+    });
+
+    const value = sm.reached.length;
+    const counts = KotoWalk.countReach(walk.gridReach, sm.mask, s.maxM);
+    // 人口基準は gridReach.weight、面積基準は gridReach.ok（川や海の上の格子点 = 0 は数えない）
+    const weights = state.basis === 'pop' ? walk.gridReach.weight : walk.gridReach.ok;
+    const share = KotoWalk.shareBelow(counts, weights, value);   // {below, equal}
+    const who = state.basis === 'pop' ? '区民' : '区内の地点';
+
+    // 割合の数字。色つきの四角は、図の面の色（濃い = 少ない、中間 = 同じ数）と対応する
+    const strong = (swCls, text) => {
+      const e = el('strong');
+      const sw = el('i', 'sw ' + swCls);
+      sw.setAttribute('aria-hidden', 'true');
+      e.append(sw, text);
+      return e;
+    };
+    const sentence = $('compare-sentence');
+    sentence.replaceChildren();
+    // 句の途中で改行しないよう、まとまりごとに nb（折り返さない）で包む
+    const nb = (...parts) => { const e = el('span', 'nb'); e.append(...parts); return e; };
+    if (value === 0) {
+      // 届く施設が 0：「より少ない」はあり得ないので、同じ状況（0）の割合を書く
+      sentence.append(nb('ここから届く施設は 0。'),
+        nb(who + 'の ', strong('sw-equal', pctText(share.equal)), ' が同じ状況です'));
+    } else {
+      sentence.append(nb(who + 'の ', strong('sw-below', pctText(share.below)), ' は、'),
+        nb('ここより届く施設が少ない'),
+        nb('（同じ数は ', strong('sw-equal', pctText(share.equal)), '）'));
+    }
+
+    drawCompare($('compare-chart'), counts, weights, value, sentence.textContent);
+  }
+
+  // 区内全体との比較の図：横軸は届く施設数（0 から最大値まで、1件刻み）、縦軸は割合（%）。
+  // 1件刻みの階段状の面で、「ここ」より左（少ない）を濃く、同じ値を中間、右（多い）を薄く塗る。
+  // 濃い面の面積の合計 = 文の「少ない」の割合（below）、中間 = 「同じ数」（equal）。
+  function drawCompare(box, counts, weights, value, label) {
+    const width = Math.max(260, Math.round($('subj-compare').clientWidth) || 360);
+    compareWidth = width;
+    const height = 176;
+    const m = { top: 28, right: 12, bottom: 48, left: 64 };
+    const iw = width - m.left - m.right, ih = height - m.top - m.bottom;
+
+    // 施設数ごとの割合（%）。重みが 0 の点は数えない（図の右端は、実際に分布がある最大の施設数）
+    let maxV = value, total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      if (weights[i] > 0) { total += weights[i]; if (counts[i] > maxV) maxV = counts[i]; }
+    }
+    const sums = new Float64Array(maxV + 1);
+    for (let i = 0; i < counts.length; i++) if (weights[i] > 0) sums[counts[i]] += weights[i];
+    const pcts = Array.from(sums, (v) => (total > 0 ? 100 * v / total : 0));
+
+    // 施設数 v の面は、x が v - 0.5 から v + 0.5（整数の目盛りが面の中央に来る）
+    const x = d3.scaleLinear().domain([-0.5, maxV + 0.5]).range([0, iw]);
+    const y = d3.scaleLinear().domain([0, d3.max(pcts) || 1]).nice(3).range([ih, 0]);
+    const xStep = Math.max(1, d3.tickStep(0, maxV, 6));
+    const xTicks = d3.range(0, maxV + 1, xStep);
+    const last = xTicks[xTicks.length - 1];
+    if (maxV - last >= Math.max(3, xStep / 2)) xTicks.push(maxV);    // 最大値の目盛り
+    const yTicks = y.ticks(3);
+    const pctFmt = d3.format('~g');
+    const f2 = (n) => n.toFixed(2);
+
+    const svgC = d3.create('svg')
+      .attr('class', 'compare-svg')
+      .attr('viewBox', '0 0 ' + width + ' ' + height)
+      .attr('width', '100%')
+      .attr('role', 'img')
+      .attr('data-ih', ih).attr('data-ymax', y.domain()[1]).attr('data-maxv', maxV)
+      .attr('aria-label', '区内の格子点ごとに、歩いて届く施設数の分布を、1施設刻みの階段状の面で示した図。' + label + '。');
+    const g = svgC.append('g').attr('transform', 'translate(' + m.left + ',' + m.top + ')');
+
+    // 目盛りの線と文字
+    g.append('g').attr('class', 'ax-grid').selectAll('line').data(yTicks).join('line')
+      .attr('x1', 0).attr('x2', iw).attr('y1', (d) => y(d)).attr('y2', (d) => y(d));
+    g.append('g').attr('class', 'ax-y').selectAll('text').data(yTicks).join('text')
+      .attr('x', -8).attr('y', (d) => y(d)).attr('dy', '0.32em').attr('text-anchor', 'end')
+      .text((d) => pctFmt(d) + '%');
+
+    // 階段状の面：from〜to（施設数、両端を含む）
+    const area = (cls, from, to) => {
+      if (from > to) return;
+      let d = 'M' + f2(x(from - 0.5)) + ',' + f2(ih);
+      for (let v = from; v <= to; v++) {
+        const yy = f2(y(pcts[v]));
+        d += 'L' + f2(x(v - 0.5)) + ',' + yy + 'L' + f2(x(v + 0.5)) + ',' + yy;
+      }
+      d += 'L' + f2(x(to + 0.5)) + ',' + f2(ih) + 'Z';
+      const vals = pcts.slice(from, to + 1);
+      g.append('path').attr('class', cls).attr('d', d)
+        .attr('data-from', from).attr('data-to', to)
+        .attr('data-values', vals.join(','))
+        .attr('data-pct', d3.sum(vals));
+    };
+    area('area-below', 0, value - 1);
+    area('area-equal', value, value);
+    area('area-above', value + 1, maxV);
+
+    g.append('line').attr('class', 'ax-base').attr('x1', 0).attr('x2', iw).attr('y1', ih).attr('y2', ih);
+    g.append('g').attr('class', 'ax-x').selectAll('text').data(xTicks).join('text')
+      .attr('x', (d) => x(d)).attr('y', ih + 19).attr('text-anchor', 'middle').text((d) => d);
+    g.append('g').attr('class', 'ax-tick').selectAll('line').data(xTicks).join('line')
+      .attr('x1', (d) => x(d)).attr('x2', (d) => x(d)).attr('y1', ih).attr('y2', ih + 5);
+
+    // 選んだ地点の値：縦線と「ここ」
+    const vx = x(value);
+    g.append('line').attr('class', 'here-line').attr('x1', vx).attr('x2', vx).attr('y1', -3).attr('y2', ih);
+    const anchor = vx < 22 ? 'start' : (vx > iw - 22 ? 'end' : 'middle');
+    g.append('text').attr('class', 'here-label')
+      .attr('x', anchor === 'start' ? vx - 4 : (anchor === 'end' ? vx + 4 : vx)).attr('y', -5)
+      .attr('text-anchor', anchor).text('ここ');
+
+    // 軸の名前と単位
+    svgC.append('text').attr('class', 'ax-title')
+      .attr('x', m.left + iw / 2).attr('y', height - 7).attr('text-anchor', 'middle')
+      .text('届く施設数（施設）');
+    svgC.append('text').attr('class', 'ax-title')
+      .attr('transform', 'translate(18,' + (m.top + ih / 2) + ') rotate(-90)').attr('text-anchor', 'middle')
+      .text((state.basis === 'pop' ? '区民' : '地点') + 'の割合（%）');
+
+    box.replaceChildren(svgC.node());
+  }
+
+  // 地点の印と「ある住所」のラベル（両方の視点で、地点があれば描く）
+  function renderMarker() {
+    if (!markerSel) return;
+    if (!state.point) {
+      markerSel.attr('display', 'none');
+      return;
+    }
+    markerSel.attr('display', null);
+    placeMarker();
+  }
+
+  // ---------- 7. 入力 ----------
+
+  function buildFilter() {
+    const max = d3.max(data.catList, (d) => d.count);
+    const li = d3.select('#filter-list').selectAll('li').data(data.catList).join('li');
+    const btn = li.append('button')
+      .attr('type', 'button')
+      .attr('class', 'cat')
+      .attr('data-cat', (d) => d.name)
+      .on('click', (event, d) => toggleCat(d.name));
+    btn.append('span').attr('class', 'swatch').attr('aria-hidden', 'true');
+    btn.append('span').attr('class', 'name').text((d) => d.name);
+    btn.append('span').attr('class', 'track').attr('aria-hidden', 'true')
+      .append('span').attr('class', 'bar')
+      .style('width', (d) => (100 * d.count / max).toFixed(2) + '%');
+    btn.append('span').attr('class', 'count').text((d) => fmt(d.count))
+      .attr('aria-label', (d) => d.count + '件');
+  }
+
+  function buildSubjectiveControls() {
+    d3.select('#subj-presets').selectAll('button').data(data.presets).join('button')
+      .attr('type', 'button')
+      .text((d) => d.name)
+      .on('click', (event, d) => setPoint({ lon: d.lon, lat: d.lat, preset: d.name }));
+
+    d3.select('#subj-minute-btns').selectAll('button').data(MINUTE_CHOICES).join('button')
+      .attr('type', 'button')
+      .text((d) => d + '分')
+      .on('click', (event, d) => setState({ minutes: d }));
+
+    buildCompare();
+  }
+
+  function toggleCat(name) {
+    const next = new Set(state.cats);
+    if (next.has(name)) next.delete(name); else next.add(name);
+    setState({ cats: next });
+  }
+
+  function setView(view) {
+    if (view !== state.view) setState({ view });
+  }
+
+  function setPoint(point, opts) {
+    const patch = { point };
+    if (opts && opts.switchToSubjective) patch.view = 'subjective';
+    setState(patch);
+    revealHeadline();
+  }
+
+  // 幅 800px 未満では、地点を選んだあと、パネル最上部の見出しの数字が画面に入るまでスクロールする
+  function revealHeadline() {
+    if (!narrow.matches || state.view !== 'subjective') return;
+    $('sec-headline').scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  }
+
+  // 「＋」「－」：prefers-reduced-motion のときは即時
+  function zoomBy(factor) {
+    if (reducedMotion.matches) svg.interrupt().call(zoom.scaleBy, factor);
+    else svg.transition().duration(250).call(zoom.scaleBy, factor);
+  }
+
+  function bindInputs() {
+    document.querySelectorAll('.switch button').forEach((b) => {
+      b.addEventListener('click', () => setView(b.dataset.view));
+    });
+
+    $('cat-all').addEventListener('click', () => setState({ cats: new Set(data.catList.map((c) => c.name)) }));
+    $('cat-none').addEventListener('click', () => setState({ cats: new Set() }));
+
+    document.addEventListener('keydown', (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const t = event.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (event.key === '1') setView('overview');
+      else if (event.key === '2') setView('subjective');
+    });
+
+    // 地図のクリック：その地点を「ある住所」にする（俯瞰視点なら主観視点に切り替える）。
+    // 施設の点のクリックは、点の側で止める（地点は動かさない）
+    svg.on('click', (event) => {
+      if (event.defaultPrevented) return;
+      const [x, y] = d3.pointer(event, gZoom.node());
+      const ll = projection.invert([x, y]);
+      if (!ll || !isFinite(ll[0]) || !isFinite(ll[1])) return;
+      clearHover();
+      setPoint({ lon: ll[0], lat: ll[1], preset: null }, { switchToSubjective: true });
+    });
+
+    $('zoom-in').addEventListener('click', () => zoomBy(1.6));
+    $('zoom-out').addEventListener('click', () => zoomBy(1 / 1.6));
+    $('zoom-reset').addEventListener('click', () => applyCamera(true));   // 俯瞰：区全体、主観：地点と円が収まる表示
+
+    let resizeTimer = null;
+    new ResizeObserver(() => {
+      if (!loaded) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(onResize, 60);
+    }).observe(mapEl);
+  }
+
+  function onResize() {
+    if (!syncLayout()) return;
+    applyCamera(false);
+    render();                // 主観視点の道・円・点は、投影が変わったので描き直す
+  }
+
+  // ---------- 8. 起動 ----------
+
+  function start() {
+    bindInputs();
+    load().then(() => {
+      buildMap();
+      buildFilter();
+      buildSubjectiveControls();
+      layout();
+      loaded = true;
+      drawGeometry();
+      $('map-status').textContent = '';
+      render();
+      afterDataLoaded();
+    }).catch((err) => {
+      const s = $('map-status');
+      s.textContent = 'データを読み込めませんでした（' + err.message + '）。';
+      s.classList.add('is-error');
+      console.error(err);
+    });
+  }
+
+  // 外から使う入口（確認スクリプトなど）
+  window.KotoApp = {
+    state, data, layers, setState, render, setPoint, getFacilityMask, walk, computeSubjective,
+    getProjection: () => projection,
+    getK: () => transform.k,
+    getTransform: () => transform,
+    applyCamera,
+    constants: { M_PER_DEG_LON, M_PER_DEG_LAT, SPEED_M_PER_MIN }
+  };
+
+  start();
+})();
