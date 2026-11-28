@@ -262,8 +262,9 @@ PLACES = """() => {
     .filter((r) => r.r > map.left && r.l < map.right && r.b > map.top && r.t < map.bottom);
   const mk = document.querySelector('.marker');
   const marker = mk && mk.getAttribute('display') !== 'none' ? R(mk.querySelector('.marker-label')) : null;
+  const markerText = marker ? mk.querySelector('.marker-label').textContent : null;
   return { k: KotoApp.getK(), map: { l: map.left, t: map.top, r: map.right, b: map.bottom }, shown, nb: nbShown,
-           nbAllNames: nbAll.map((e) => e.textContent), marker, ui: [...document.querySelectorAll('.zoom-ctl button')].map(R),
+           nbAllNames: nbAll.map((e) => e.textContent), marker, markerText, ui: [...document.querySelectorAll('.zoom-ctl button')].map(R),
            stats: KotoApp.placeStats(), layerOrder: [...document.getElementById('zoom-root').children].map((g) => g.id) };
 }"""
 
@@ -631,7 +632,7 @@ def run(p, w, h, tag, full):
         fills = [a[k]["fill"] for k in ("below", "equal", "above") if a[k]]
         ok(f"{tag} {label}：3つの面は別の色で、濃い → 中間 → 薄いの順", len(set(fills)) == len(fills) and (len(fills) < 3 or (lum(rgb(fills[0])) < lum(rgb(fills[1])) < lum(rgb(fills[2])))), fills)
         ok(f"{tag} {label}：図の文字は 15px 以上、文字どうしが重ならない", c["minText"] >= 15 and not c["overlaps"], (c["minText"], c["overlaps"]))
-        ok(f"{tag} {label}：「ここ」の縦線とラベル、軸の単位", c["here"] == "ここ" and any("施設" in t for t in c["titles"]) and any("%" in t for t in c["titles"]) and all(t.endswith("%") for t in c["yTicks"]), (c["here"], c["titles"], c["yTicks"]))
+        ok(f"{tag} {label}：「ここ」の縦線とラベル、軸の単位", c["here"] == f"ここ：{r['reach']}施設" and any("施設" in t for t in c["titles"]) and any("%" in t for t in c["titles"]) and all(t.endswith("%") for t in c["yTicks"]), (c["here"], c["titles"], c["yTicks"]))
 
     # ======================= 俯瞰視点
     s = st()
@@ -840,7 +841,7 @@ def run(p, w, h, tag, full):
                fullOpacity: 0.92, resetDisabled: document.getElementById('zoom-reset').disabled, resetText: document.getElementById('zoom-reset').textContent,
                bar: !document.getElementById('subj-bar').hidden, presets: document.querySelectorAll('#subj-presets button').length,
                barBottom: document.getElementById('subj-bar').getBoundingClientRect().bottom, mapTop: m.top }; }""")
-    ok(f"{tag} 地点が未選択：地図の中央に案内「地図をクリックして『ある住所』を選ぶ」", g["vis"] and g["text"] == "地図をクリックして『ある住所』を選ぶ" and abs(g["cx"]) < 3 and abs(g["cy"]) < 3 and g["inside"] and g["font"] >= 16, g)
+    ok(f"{tag} 地点が未選択：地図の中央に案内「地図をクリックして地点を選ぶ」", g["vis"] and g["text"] == "地図をクリックして地点を選ぶ" and abs(g["cx"]) < 3 and abs(g["cy"]) < 3 and g["inside"] and g["font"] >= 16, g)
     ok(f"{tag} 地点が未選択：全施設を薄く表示（{N_FAC} 点、不透明度 {g['dimOpacity']}）", s["facDim"] == N_FAC and float(g["dimOpacity"]) < 0.5, (s["facDim"], g["dimOpacity"]))
     ok(f"{tag} 地点が未選択：パネルは案内だけ（円・比較・一覧なし）、「地点」ボタンは使えない", s["msg"] == "地図をクリックするか、上の地点を選んでください" and s["num"] is None and not s["circleVisible"] and not s["compareVisible"] and not s["listVisible"] and g["resetDisabled"] and g["resetText"] == "地点", (s["msg"], s["num"]))
     ok(f"{tag} 操作の帯：地点ボタン 9 つ、帯は地図の上（地図に重ならない）", g["bar"] and g["presets"] == 9 and g["barBottom"] <= g["mapTop"] + 0.5, (g["presets"], g["barBottom"], g["mapTop"]))
@@ -948,8 +949,8 @@ def run(p, w, h, tag, full):
     ok(f"{tag} 東雲一丁目・10分：町丁目名（{'、'.join(sj_names[:4])}…）が表示される（{len(sj_names)} 件）", len(sj_names) >= 3 and all(re.search(r"丁目$", n) or n in BLOCK_NAMES for n in sj_names), sj_names)
     hid = page.evaluate(HIDDEN_OVERLAP)
     own = [x for x in hid if x["name"] == "東雲一丁目"]
-    own_state = "表示" if "東雲一丁目" in sj_names else ("「ある住所」のラベルと重なるので出さない（仕様の規則）" if own and sj["marker"] and hit(own[0], sj["marker"]) else "不明")
-    ok(f"{tag} 東雲一丁目・10分：選んだ地点の町丁目名「東雲一丁目」は、{own_state}", own_state != "不明", (own, sj["marker"]))
+    ok(f"{tag} 東雲一丁目・10分：地点のラベルは町丁目名「東雲一丁目」", sj["markerText"] == "東雲一丁目", sj["markerText"])
+    ok(f"{tag} 東雲一丁目・10分：地点のラベルと同じ名前の地名は、重ねて出さない", "東雲一丁目" not in sj_names and not own, (sj_names, own))
     print(f"PLACES {tag} 東雲一丁目・10分：町丁目名 {len(sj_names)} 件表示、重なりで出さない {len(sj['stats']['overlap'])}（{sj['stats']['overlap']}）、端で切れる {len(sj['stats']['edge'])}、k={sj['k']:.2f}")
     shot("4g-chome-labels-10")
     if not mobile:
@@ -1059,6 +1060,10 @@ def run(p, w, h, tag, full):
         page.mouse.click(pos["x"], pos["y"]); settle(1100)
     ok(f"{tag} 地図をクリックして地点を選ぶと、ドロップダウンは先頭の「町丁目から選ぶ」に戻る（preset なし）", sel_val() == "" and st()["point"]["preset"] is None and page.evaluate("document.getElementById('subj-block').selectedIndex") == 0, (sel_val(), st()["point"]))
     ok(f"{tag} 地図をクリックしたあと、用意した地点のボタンはどれも押されていない", page.evaluate("document.querySelectorAll('#subj-presets button[aria-pressed=true]').length") == 0)
+    lab = page.evaluate("""() => { const p = KotoApp.state.point, ll = [p.lon, p.lat];
+      const hit = KotoApp.data.blocks.features.find((f) => d3.geoContains(f, ll));
+      return { text: document.querySelector('.marker .marker-label').textContent, want: hit ? hit.properties.name : '選んだ地点' }; }""")
+    ok(f"{tag} 地図をクリックして選んだ地点のラベルは、その地点を含む町丁目の名前（{lab['want']}）", lab["text"] == lab["want"] and lab["text"] != "ある住所", lab)
     shot("14b-dropdown-reset")
     scroll_top()
     pick_preset("東雲一丁目", 10)
@@ -1212,6 +1217,7 @@ def run(p, w, h, tag, full):
     s = st()
     ok(f"{tag} 道なし：案内文がパネルの見出しの位置に出る、比較・一覧は出ない", s["msg"] == "この近くに歩ける道のデータがありません" and not s["compareVisible"] and not s["listVisible"] and not s["circleVisible"], s["msg"])
     ok(f"{tag} 道なし：REF でも候補ノードなし、円は描き、緑・白抜き・道はなし", ref(139.780, 35.595, 10)["noRoad"] and s["circlePath"] == 1 and s["dotsReached"] == 0 and s["dotsHollow"] == 0 and s["roadPath"] == 0)
+    ok(f"{tag} 道なし（海上）：地点のラベルは「選んだ地点」", page.evaluate("document.querySelector('.marker .marker-label').textContent") == "選んだ地点")
     shot("11-no-road")
     ofl = overflow()
     ok(f"{tag} 道なし：はみ出しなし", not ofl["bad"], ofl["bad"])

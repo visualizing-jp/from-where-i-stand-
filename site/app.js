@@ -23,7 +23,7 @@
  *   - 地名（layers.places）：町名 45 と町丁目名 155 の text を1回だけ作り、倍率 k が placeSwitchK 以上のときは町丁目名、
  *     未満のときは町名を出す。文字の大きさと縁取りは 1/k 倍にして、画面上で 14px に保つ。
  *     どれを出すかは updatePlaceLabels() が、拡大・移動のたびに、人口の多い順に、画面上の外接矩形が
- *     すでに出すもの（周辺の区名、「ある住所」のラベル、地図の左上のボタン）と交差しないものだけ選ぶ。
+ *     すでに出すもの（周辺の区名、地点のラベル、地図の左上のボタン）と交差しないものだけ選ぶ。
  */
 (function () {
   'use strict';
@@ -88,7 +88,7 @@
     view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
-    point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルは常に「ある住所」
+    point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルはその地点の町丁目名（pointLabel）
     basis: 'pop',          // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
     labels: true           // 江東区の地名を出すか（周辺の区名は常に出す）
   };
@@ -290,7 +290,7 @@
     markerSel = layers.marker.append('g').attr('class', 'marker').attr('display', 'none');
     markerSel.append('circle').attr('class', 'marker-ring').attr('r', 9);
     markerSel.append('circle').attr('class', 'marker-dot').attr('r', 3.5);
-    markerSel.append('text').attr('class', 'marker-label').attr('y', 6).text('ある住所');
+    markerSel.append('text').attr('class', 'marker-label').attr('y', 6).text(POINT_FALLBACK_LABEL);
   }
 
   // 地名：町名 45 と町丁目名 155 の text を1回だけ作る。位置は drawGeometry()、出すかどうかは updatePlaceLabels()
@@ -334,7 +334,7 @@
 
   // 地名のどれを出すか。倍率が placeSwitchK 以上なら町丁目名、未満なら町名の中から、
   // 人口の多いものから順に、画面上の外接矩形が、すでに出すものと交差せず、地図の中に収まるものだけを選ぶ。
-  //   すでに出すもの = 周辺の区名、「ある住所」のラベル、地図の左上のボタン、先に選んだ地名
+  //   すでに出すもの = 周辺の区名、地点のラベル、地図の左上のボタン、先に選んだ地名
   // 拡大・移動のたびに（applyTransform から）、描画のたびに（render から）判定し直す
   function updatePlaceLabels() {
     if (!places.length || !W) return;
@@ -363,7 +363,10 @@
     const cands = places.filter((pl) => pl.kind === placeMode)
       .sort((a, b) => b.pop - a.pop || a.idx - b.idx);
     for (const pl of places) { pl.fits = false; pl.reason = pl.kind === placeMode ? '' : 'other-scale'; }
+    // 選んだ地点のラベルが町丁目名なので、同じ名前の地名は重ねて出さない
+    const pointName = state.point ? pointLabel(state.point) : null;
     for (const pl of cands) {
+      if (pl.kind === 'chome' && pl.name === pointName) { pl.reason = 'same-as-point'; continue; }
       const sx = transform.applyX(pl.x), sy = transform.applyY(pl.y);
       const r = { x0: sx + pl.box.x0, y0: sy + pl.box.y0, x1: sx + pl.box.x1, y1: sy + pl.box.y1 };
       if (r.x1 <= 0 || r.y1 <= 0 || r.x0 >= W || r.y0 >= H) { pl.reason = 'outside'; continue; }          // 画面の外
@@ -583,7 +586,7 @@
       renderSubjectiveMap();
       renderSubjectivePanel();
     }
-    updatePlaceLabels();     // 地名：表示・非表示、地点の移動（「ある住所」のラベルとの重なり）
+    updatePlaceLabels();     // 地名：表示・非表示、地点の移動（地点のラベルとの重なり）
   }
 
   // 地図の大きさが変わっていたら、投影と描画を作り直す（カメラは動かさない）。変えたとき true
@@ -715,8 +718,8 @@
     listKey = null;
     $('sec-note').hidden = false;
     $('overview-note').textContent = state.point
-      ? '印は、選んだ地点「ある住所」です。主観視点（2）で、ここから歩いて届く施設を見られます。'
-      : '地図をクリックすると、その地点を「ある住所」にして主観視点に切り替えます。';
+      ? '印は、選んだ地点です。主観視点（2）で、ここから歩いて届く施設を見られます。'
+      : '地図をクリックすると、その地点を選んで主観視点に切り替えます。';
   }
 
   // --- 主観視点 ---
@@ -1133,13 +1136,16 @@
     g.append('g').attr('class', 'ax-tick').selectAll('line').data(xTicks).join('line')
       .attr('x1', (d) => x(d)).attr('x2', (d) => x(d)).attr('y1', ih).attr('y2', ih + 5);
 
-    // 選んだ地点の値：縦線と「ここ」
+    // 選んだ地点の値：縦線と「ここ：N施設」。縦線の位置が横軸の値（届く施設数）であることを、数値で示す
+    // （文の割合は、縦線より左の面の合計で、軸の目盛りの値ではない）
     const vx = x(value);
     g.append('line').attr('class', 'here-line').attr('x1', vx).attr('x2', vx).attr('y1', -3).attr('y2', ih);
-    const anchor = vx < 22 ? 'start' : (vx > iw - 22 ? 'end' : 'middle');
+    const hereText = 'ここ：' + fmt(value) + '施設';
+    const half = hereText.length * 8.5;        // 文字の幅の半分のおおよそ（px）
+    const anchor = vx < half ? 'start' : (vx > iw - half ? 'end' : 'middle');
     g.append('text').attr('class', 'here-label')
       .attr('x', anchor === 'start' ? vx - 4 : (anchor === 'end' ? vx + 4 : vx)).attr('y', -5)
-      .attr('text-anchor', anchor).text('ここ');
+      .attr('text-anchor', anchor).text(hereText);
 
     // 軸の名前と単位
     svgC.append('text').attr('class', 'ax-title')
@@ -1152,13 +1158,31 @@
     box.replaceChildren(svgC.node());
   }
 
-  // 地点の印と「ある住所」のラベル（両方の視点で、地点があれば描く）
+  // 選んだ地点のラベル：その地点の町丁目名。
+  //   用意した地点・ドロップダウンで選んだとき：その町丁目名
+  //   地図のクリックで選んだとき：その地点を含む町丁目の名前
+  //   どの町丁目にも入らないとき（川や海の上、区の外）：「選んだ地点」
+  const POINT_FALLBACK_LABEL = '選んだ地点';
+  let pointLabelCache = { key: null, label: POINT_FALLBACK_LABEL };
+  function pointLabel(point) {
+    if (point.preset) return point.preset;
+    const key = point.lon + '|' + point.lat;
+    if (pointLabelCache.key !== key) {
+      const ll = [point.lon, point.lat];
+      const hit = data.blocks.features.find((f) => d3.geoContains(f, ll));
+      pointLabelCache = { key, label: hit ? hit.properties.name : POINT_FALLBACK_LABEL };
+    }
+    return pointLabelCache.label;
+  }
+
+  // 地点の印と町丁目名のラベル（両方の視点で、地点があれば描く）
   function renderMarker() {
     if (!markerSel) return;
     if (!state.point) {
       markerSel.attr('display', 'none');
       return;
     }
+    markerSel.select('.marker-label').text(pointLabel(state.point));
     markerSel.attr('display', null);
     placeMarker();
   }
@@ -1288,7 +1312,7 @@
       else if (!event.repeat && (event.key === 'l' || event.key === 'L' || event.code === 'KeyL')) setState({ labels: !state.labels });
     });
 
-    // 地図のクリック：その地点を「ある住所」にする（俯瞰視点なら主観視点に切り替える）。
+    // 地図のクリック：その地点を選ぶ（俯瞰視点なら主観視点に切り替える）。
     // 施設の点のクリックは、点の側で止める（地点は動かさない）
     svg.on('click', (event) => {
       if (event.defaultPrevented) return;
