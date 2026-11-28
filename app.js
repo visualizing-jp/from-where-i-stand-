@@ -53,7 +53,9 @@
 
   const QUESTIONS = {
     overview: { who: '行政の問い', text: '施設の配置に偏りはないか' },
-    subjective: { who: '住民の問い', text: '私の近くに何があるか' }
+    // gloss：その問いを言いかえた、より普遍的な問い。「私の近くに何があるか」は、
+    // 題材（施設と徒歩圏）を離れれば「このデータは、私にとってどんな意味があるか」という問いになる
+    subjective: { who: '住民の問い', text: '私の近くに何があるか', gloss: '言いかえると、私にとってどんな意味があるか' }
   };
 
   // 周辺の市区町村のうち、名前を地図に添えるもの（画面内に代表点が入るものだけ描く）
@@ -622,6 +624,8 @@
     const q = QUESTIONS[state.view];
     $('question-who').textContent = q.who;
     $('question-text').textContent = q.text;
+    $('question-gloss').textContent = q.gloss || '';
+    $('question-gloss').hidden = !q.gloss;
     document.title = '江東区の公共施設　俯瞰と主観（' + (subj ? '主観' : '俯瞰') + '）';
 
     $('subj-bar').hidden = !subj;
