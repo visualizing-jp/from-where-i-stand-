@@ -856,6 +856,12 @@ def run(p, w, h, tag, full):
     print(tag, "東雲一丁目 10分 REF:", json.dumps(r, ensure_ascii=False))
     print(tag, "東雲一丁目 10分 画面:", json.dumps(s, ensure_ascii=False))
     ok(f"{tag} 東雲一丁目・10分：見出し = REF の届く施設数 {r['reach']}", s["num"] == str(r["reach"]) and s["lead"] == "歩いて10分で届く施設", (s["num"], s["lead"]))
+    # 主観視点の問いと、その言いかえ（より普遍的な問い）
+    q = page.evaluate("""() => { const g = document.getElementById('question-gloss'), cs = getComputedStyle(g), r = g.getBoundingClientRect();
+      return { who: document.getElementById('question-who').textContent, text: document.getElementById('question-text').textContent,
+               gloss: g.textContent, hidden: g.hidden, fs: parseFloat(cs.fontSize), right: r.right, vw: document.documentElement.clientWidth, h: r.height }; }""")
+    ok(f"{tag} 主観視点の問い：「私の近くに何があるか」に、言いかえ「私にとってどんな意味があるか」を添える（16px 以上、画面の幅に収まる）",
+       q["who"] == "住民の問い" and q["text"] == "私の近くに何があるか" and q["gloss"] == "言いかえると、私にとってどんな意味があるか" and not q["hidden"] and q["fs"] >= 16 and q["h"] > 0 and q["right"] <= q["vw"] + 0.5, q)
     ok(f"{tag} 東雲一丁目・10分：円の中 = 26（直線距離だけで決まる）= REF", r["inCircle"] == 26 and s["circle"] and " 26 施設" in s["circle"], s["circle"])
     exp_circle = "直線距離 800 m の円の中には %d 施設。うち %d 施設は、道沿いでは10分で届かない" % (r["inCircle"], r["inCircle"] - r["reach"])
     ok(f"{tag} 円との比較の文が仕様どおり", s["circle"] == exp_circle, (s["circle"], exp_circle))
@@ -1229,6 +1235,8 @@ def run(p, w, h, tag, full):
     ov = page.evaluate("""() => ({ chips: document.querySelectorAll('#filter-list button.cat').length,
       bars: [...document.querySelectorAll('#filter-list .track')].filter((t) => getComputedStyle(t).display !== 'none' && t.getBoundingClientRect().width > 20).length })""")
     ok(f"{tag} 俯瞰視点：横棒つきの絞り込み 13 行", ov["chips"] == 13 and ov["bars"] == 13, ov)
+    qo = page.evaluate("({ text: document.getElementById('question-text').textContent, hidden: document.getElementById('question-gloss').hidden, gloss: document.getElementById('question-gloss').textContent })")
+    ok(f"{tag} 俯瞰視点の問い：「施設の配置に偏りはないか」（言いかえは出さない）", qo["text"] == "施設の配置に偏りはないか" and qo["hidden"] and qo["gloss"] == "", qo)
     # 俯瞰視点に戻ると、大区分の件数は区全体の件数に戻る（合計 = 全施設数）、添え書きは消える
     ovc = page.evaluate("""() => ({ counts: [...document.querySelectorAll('#filter-list button.cat .count')].map((c) => +c.textContent),
       note: document.getElementById('filter-note').textContent, zero: document.querySelectorAll('#filter-list button.cat.is-zero').length })""")

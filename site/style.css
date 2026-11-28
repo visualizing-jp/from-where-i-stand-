@@ -175,9 +175,13 @@ kbd {
   font-size: 20px;
   line-height: 1.4;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 12px;
+  gap: 0 12px;
 }
+/* 問いの言いかえ（主観視点：「私にとってどんな意味があるか」）。問いより一段小さく添える */
+.question .gloss { font-size: 16px; color: var(--ink-2); }
+.question .gloss[hidden] { display: none; }
 
 .question .who {
   flex: 0 0 auto;
