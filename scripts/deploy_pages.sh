@@ -4,6 +4,16 @@
 #   sh scripts/deploy_pages.sh
 set -eu
 
+# 公開する内容は、GitHub の main と同じでなければならない。
+# 手元の main が古いまま公開すると、ほかの人が main に入れた変更（独自ドメインの CNAME など）が公開ページから消える。
+git fetch -q origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+  echo "手元の HEAD が GitHub の main と一致しません。公開をやめます。" >&2
+  echo "  main が進んでいる場合： git pull --rebase origin main" >&2
+  echo "  手元に未 push の変更がある場合： 先に main へ push する" >&2
+  exit 1
+fi
+
 if git fetch -q origin gh-pages 2>/dev/null; then
   parent="-p FETCH_HEAD"
 else
