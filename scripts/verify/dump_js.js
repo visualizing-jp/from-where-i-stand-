@@ -2,7 +2,9 @@
 /*
  * walk.js の出力を verify_py.py と同じ形の JSON に書き出す。
  * 使う関数: graph.locate / graph.reachFrom / KotoWalk.facilityMetersFromDist / snapFacilities /
- *           buildGrid / gridReach / countReach / shareBelow（と distM、円の判定用）
+ *           buildGrid / gridReach / countReach / shareBelow / weightsFor（と distM、円の判定用）
+ * 年代別（8〜11）: weightsFor(grid, gridReach.ok, 町丁目ごとの age の値)、weightsFor に pop を渡した結果、
+ *           大区分「子育て」だけの施設マスクで countReach、shareBelow に年代別の重みを渡す
  * 使い方: node scripts/verify/dump_js.js [出力パス]
  */
 'use strict';
@@ -131,6 +133,62 @@ for (const o of origins) {
   }
 }
 
+// ---- 8: 年代ごとの格子点の重み（weightsFor） ----
+const AGE_KEYS = ['u15', 'a15_64', 'a65', 'a75'];
+const CHILDCARE_CAT = '子育て';
+const blockAge = {};
+for (const k of AGE_KEYS) blockAge[k] = blocks.features.map((f) => f.properties.age[k]);
+const blockPop = blocks.features.map((f) => f.properties.pop);
+const sumOf = (a) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s; };
+const ageW = {}, ageWSum = {}, ageBlockSum = {};
+for (const k of AGE_KEYS) {
+  ageW[k] = KW.weightsFor(grid, gr.ok, blockAge[k]);
+  ageWSum[k] = sumOf(ageW[k]);
+  ageBlockSum[k] = blockAge[k].reduce((a, b) => a + b, 0);
+}
+// ---- 11: pop を渡した結果（gridReach.weight に一致するはず） ----
+const popW = KW.weightsFor(grid, gr.ok, blockPop);
+
+// ---- 8 補足: ok=1 の点が1つもない町丁目の分岐（実データでは0件のため、ok を書き換えて通す） ----
+// 格子点が3つ以上ある町丁目のうち番号の小さい2つを選び、1つ目は全点 ok=0、2つ目は最初の1点だけ ok=1
+const blockPts = new Map();
+for (let i = 0; i < n; i++) blockPts.set(grid.block[i], (blockPts.get(grid.block[i]) || 0) + 1);
+const big = Array.from(blockPts.entries()).filter(([, c]) => c >= 3).map(([b]) => b).sort((a, b) => a - b);
+const synBa = big[0], synBb = big[1];
+const synOk = new Uint8Array(gr.ok);
+let seenB = false;
+for (let i = 0; i < n; i++) {
+  if (grid.block[i] === synBa) synOk[i] = 0;
+  else if (grid.block[i] === synBb) { synOk[i] = seenB ? 0 : 1; seenB = true; }
+}
+const synthetic = { blocks: [synBa, synBb], ok: Array.from(synOk),
+  weights: { u15: Array.from(KW.weightsFor(grid, synOk, blockAge.u15)), a75: Array.from(KW.weightsFor(grid, synOk, blockAge.a75)) },
+  pop: Array.from(KW.weightsFor(grid, synOk, blockPop)) };
+
+// ---- 9, 10: 年代別の割合（全施設）と、大区分「子育て」だけの数え直し ----
+const ccMask = Uint8Array.from(facs, (f) => (f.cat === CHILDCARE_CAT ? 1 : 0));
+const ccIds = new Set(facs.filter((f) => f.cat === CHILDCARE_CAT).map((f) => f.id));
+const ccCounts = {};
+for (const min of MINUTES) ccCounts[String(min)] = Array.from(KW.countReach(gr, ccMask, min * SPEED));
+const wBy = { all: gr.weight };
+for (const k of AGE_KEYS) wBy[k] = ageW[k];
+const shareAge = {}, shareCc = {};
+for (const o of origins) {
+  shareAge[o.name] = {}; shareCc[o.name] = {};
+  for (const min of MINUTES) {
+    const v = o.walk[String(min)].length;
+    const c = Int32Array.from(counts[String(min)]);
+    const ra = { value: v };
+    for (const k of AGE_KEYS) ra[k] = KW.shareBelow(c, wBy[k], v);
+    shareAge[o.name][String(min)] = ra;
+    const vc = o.walk[String(min)].filter((id) => ccIds.has(id)).length;
+    const cm = Int32Array.from(ccCounts[String(min)]);
+    const rc = { value: vc };
+    for (const k of ['all', ...AGE_KEYS]) rc[k] = KW.shareBelow(cm, wBy[k], vc);
+    shareCc[o.name][String(min)] = rc;
+  }
+}
+
 const out = {
   impl: 'js',
   constants: { M_PER_DEG_LON: KW.M_PER_DEG_LON, M_PER_DEG_LAT: KW.M_PER_DEG_LAT, SPEED },
@@ -143,10 +201,14 @@ const out = {
   grid_counts: counts,
   grid_fac: gridFac,
   share,
+  age: { weights: Object.fromEntries(AGE_KEYS.map((k) => [k, Array.from(ageW[k])])), weight_sum: ageWSum, block_sum: ageBlockSum,
+    pop_weights: Array.from(popW), pop_weight_sum: sumOf(popW), synthetic, share: shareAge,
+    childcare: { n_facilities: ccIds.size, counts: ccCounts, share: shareCc } },
 };
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify(out));
 console.log('nodes', graph.nodeCount, 'facilities', facs.length, 'grid points', n, 'ok=1', Array.from(gr.ok).reduce((a, b) => a + b, 0), 'weight sum', wsum);
+console.log('age weight sums', JSON.stringify(ageWSum), 'block sums', JSON.stringify(ageBlockSum), 'pop-weights sum', sumOf(popW), 'childcare facilities', ccIds.size);
 for (const o of origins) {
   console.log(o.name, 'cands', o.nodes.length, 'd0', o.d0 === null ? null : o.d0.toFixed(2),
     'walk', MINUTES.map((m) => o.walk[String(m)].length), 'circle', MINUTES.map((m) => o.circle[String(m)].length));

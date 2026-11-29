@@ -72,3 +72,36 @@ cd /home/claude/koto-view && node --test "tests/**/*.test.js"
 ```
 
 引数なしの `node --test` は、`scripts/node_check/neg_test.mjs`（別の担当のスクリプト。相対パス `../../site/data/ward.geojson` を開くため、ルートから実行すると ENOENT で失敗する）も拾うので、このテストの合否の確認には向かない。
+
+## 追加：`KotoWalk.weightsFor(grid, ok, blockValues)`（年代別の重み）
+
+仕様は `notes/data-contract.md` の「site/walk.js の公開関数」。町丁目ごとの値（年代別の人口など）を、`gridReach.weight` と同じ配り方で格子点の重みにする。
+
+### 実装の要点
+
+- 配り方は内部関数 `spreadByBlock(block, ok, values, fallback)` の1か所だけにある。町丁目ごとに、値 ÷ その町丁目の ok = 1 の点の数を ok = 1 の点に置き、ok = 0 の点は 0。ok = 1 の点が1つもない町丁目は、`fallback`（点ごとの重み）があればそれをそのまま使い、なければその町丁目の全格子点に均等に配る（値 ÷ 点の数）。
+- `weightsFor` は入力を検査して `spreadByBlock` を `fallback` なしで呼ぶ。戻り値は新しい `Float64Array`。入力（`grid`、`ok`、`blockValues`）は書き換えない。
+- `gridReach` は、格子点ごとの人口の重みを求める部分を `spreadByBlock` に置き換えた。町丁目の人口は従来どおり `grid.weight` を町丁目ごとに足したもの、ok = 1 の点がない町丁目は `fallback` に `grid.weight` を渡して、従来どおり `grid.weight` をそのまま使う。計算の順序は変えていないので、`gridReach.weight` の値は変更前と同じ。`grid.block` のない格子は従来どおり `ok ? grid.weight : 0`。
+- 例外：`grid.block` がない、`ok` の長さが格子点の数と違う、`blockValues` が配列でない（`TypeError`／`RangeError`）、格子点の `block` が `blockValues` の長さに収まらない（`RangeError`）、`blockValues` に 0 以上の有限の数でない値がある（`TypeError`）。最後の検査は仕様にない決めごと（欠損が NaN のまま合計に混ざるのを防ぐため）。
+
+### 仕様の確認が必要な点
+
+- `blockValues` が長すぎる場合は、末尾の町丁目に格子点がなければ見分けられない（`grid` が町丁目の数をもたず、仕様も「格子点が1つもない町丁目の値は配られない」としているため）。短すぎる場合（`grid.block` の最大値 + 1 に満たない）は `RangeError`。実データでは最後の町丁目（154）にも格子点があるので、長さ 154 以下は例外、155 は通る。町丁目の数まで厳密に確かめるには、`buildGrid` が町丁目の数（たとえば `blockCount`）を返す必要がある。これは契約の変更になるので、今回は行っていない。
+- `weightsFor(grid, ok, pop)` と `gridReach.weight` は、実データで最大の相対差 4.7×10⁻¹⁵（1,475 点は完全に同じ値）。`gridReach` は町丁目の人口を `grid.weight` の和から求めるため、浮動小数点の丸めの分だけ食い違う。
+
+### テスト結果
+
+`node --test tests/walk.test.js`：45 件すべて成功（失敗 0。既存の 37 件を含む）。追加は 8 件、`<script>` 形式のテストの関数名の一覧に `weightsFor` を足した。
+
+| テスト | 内容 |
+|---|---|
+| 手計算の例 | 町丁目 3 つ（すべて ok の町丁目 0：100 ÷ 4 = 25、一部が ok = 0 の町丁目 1：90 ÷ 2 = 45 と 0、ok = 1 がない町丁目 2：30 ÷ 3 = 10）を点の並びを混ぜて確認。値 0、割り切れない値、型付き配列の入力、ok が全部 0／全部 1 |
+| 格子点のない町丁目 | 途中・末尾の町丁目の値は配られない。点が0個の格子 |
+| 例外 | 長さが足りない、空、`ok` の長さ違い、配列でない、`block` なし、NaN・Infinity・負・null・undefined・文字列の値 |
+| 入力を書き換えない（合成） | 凍結した `blockValues`、`grid`、`ok` が変わらない。結果は新しい配列で、書き換えても入力に影響しない |
+| 実データ：pop | `blockValues` に各町丁目の `pop` を渡した結果が `gridReach.weight` と全 3,789 格子点で一致（許容 10⁻⁹） |
+| 実データ：別の値 | 町丁目ごとに異なる正の数を渡し、合計が値の合計に一致（許容 10⁻⁶）、町丁目ごとの合計も一致、ok = 1 の点は 値 ÷ ok の数、ok = 0 の点（ok = 1 がある町丁目）は 0 |
+| 実データ：長さ | 155 は通り、154・77・0 は `RangeError` |
+| 実データ：入力 | 凍結した `pop` の配列で動き、`grid` と `gridReach` の結果が変わらない |
+
+テストは `pop` と形だけを使い、`blocks.geojson` の `age` には依存しない。

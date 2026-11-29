@@ -13,6 +13,22 @@
 地名（地図の上の文字）：表示中の文字の外接矩形（getBoundingClientRect）どうし、および周辺の区名・「ある住所」のラベルとが
 交差しないこと、画面上 14px のまま拡大・縮小で変わらないこと、「地名」ボタンと L キーの切り替え、クリックとホバーを妨げないことを確かめる。
 町丁目のドロップダウン：155 件、選ぶと代表点（blocks.geojson の cx, cy）が地点になり、見出しの数字が REF と一致すること。
+
+年代別の比較（人口基準のとき、全年齢・15歳未満・15〜64歳・65歳以上・75歳以上）：年代の重みは、ページ内で
+KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countReach → shareBelow を仕様どおりに呼んで求めた値（REF の ageShares）と、
+画面の文・図の面の合計（濃い色 = 少ない、中間の色 = 同じ数）が一致することを確かめる（東雲一丁目・10分の全大区分と「子育て」だけ、有明一丁目・5分の 0 件）。
+面積基準では年代のボタンが見えないこと（行の高さは保つ）、人口基準に戻すと年代が保たれることも確かめる。
+
+画面仕様の改め（レビューの指摘への対応）の確認：
+  - 大区分のボタンにカーソルを重ねる・キーボードでフォーカスすると、小区分と件数が出る（件数はボタンと同じ範囲。facilities.json と REF の bySub から別に数えた値と一致）。
+  - 年代のボタンの文字は「全年齢」「15歳未満」「15〜64歳」「65歳以上」「うち75歳以上」。
+  - 図の下の注記は、人口・全年齢／人口・年代選択／面積ごとに仕様の文言で、常に1行（1600×900）。切り替えても行数と位置が変わらない。
+  - 縦軸の名前は、基準や年代にかかわらず、図の左上に横書きの1行（縦書きの軸名なし。図の描画域や目盛りと重ならない）。
+  - 1600×900 で、基準と年代を切り替えても、絞り込みの見出しの上端・図の大きさ・注記の位置が変わらない。
+  - 1600×900 で、9地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= 81 通りで、パネルがスクロールせず、届く施設が 2 件以上なら一覧の枠の中に 2 件以上が全体で見える。
+  - 届く施設の一覧は幅 800px 以上で1件1行（「…」で省略、カーソルを重ねると全体）。390px 幅では折り返して全体が読める。
+  - 操作の帯の「80 m を1分として計算（年代によらず同じ）」が、帯からはみ出さない。
+スクリーンショットは notes/shots6/ に保存する。
 """
 import json
 import math
@@ -23,7 +39,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
 BASE = "http://127.0.0.1:8765/"
-SHOTS = ROOT + "notes/shots5/"
+SHOTS = ROOT + "notes/shots6/"
 os.makedirs(SHOTS, exist_ok=True)
 issues = []
 checks = []
@@ -48,8 +64,17 @@ READ = """() => {
   const vis = (s) => { const e = q(s); return !!e && !e.hidden && !e.closest('[hidden]') && e.offsetParent !== null; };
   const n = (sel) => document.querySelectorAll(sel).length;
   return {
-    view: KotoApp.state.view, minutes: KotoApp.state.minutes, basis: KotoApp.state.basis,
+    view: KotoApp.state.view, minutes: KotoApp.state.minutes, basis: KotoApp.state.basis, age: KotoApp.state.age,
     point: KotoApp.state.point,
+    ageVisible: vis('#compare-age') && getComputedStyle(q('#compare-age')).visibility !== 'hidden',
+    ageFocusable: [...document.querySelectorAll('#compare-age button')].filter((b) => getComputedStyle(b).visibility !== 'hidden').length,
+    ageLabels: [...document.querySelectorAll('#compare-age button')].map((b) => b.textContent.trim()),
+    agePressed: [...document.querySelectorAll('#compare-age button[aria-pressed="true"]')].map((b) => b.dataset.age),
+    ageRows: new Set([...document.querySelectorAll('#compare-age button')].map((b) => Math.round(b.getBoundingClientRect().top))).size,
+    note: vis('#compare-note') && q('#compare-note .is-on') ? txt('#compare-note .is-on') : null,
+    noteOn: [...document.querySelectorAll('#compare-note .note-text.is-on')].length,
+    noteShown: [...document.querySelectorAll('#compare-note .note-text')].filter((t) => getComputedStyle(t).visibility !== 'hidden').map((t) => t.textContent),
+    noteAriaHidden: [...document.querySelectorAll('#compare-note .note-text')].filter((t) => t.getAttribute('aria-hidden') === 'true').length,
     lead: vis('#headline-lead') ? txt('#headline-lead') : null,
     num: vis('#headline-figure') ? txt('#headline-num') : null,
     sub: txt('#headline-sub'),
@@ -81,9 +106,9 @@ REF = """async ([lon, lat, mins, cats]) => {
     const grid = KotoWalk.buildGrid(blocks, 100);
     const t0 = performance.now();
     const gr = KotoWalk.gridReach(g, snap, grid, 1200);
-    window.__ref = { g, snap, fac, gr, gridMs: performance.now() - t0 };
+    window.__ref = { g, snap, fac, gr, grid, blocks, gridMs: performance.now() - t0 };
   }
-  const { g, snap, fac, gr } = window.__ref;
+  const { g, snap, fac, gr, grid, blocks } = window.__ref;
   const maxM = mins * KotoWalk.SPEED_M_PER_MIN;
   const mask = new Uint8Array(fac.length);
   fac.forEach((f, i) => { mask[i] = (!cats || cats.includes(f.cat)) ? 1 : 0; });
@@ -95,13 +120,24 @@ REF = """async ([lon, lat, mins, cats]) => {
   let reach = 0;
   fm.forEach((m, i) => { if (mask[i] && isFinite(m)) reach++; });
   // 大区分ごとの届く施設数（絞り込みにかかわらず数える）
-  const byCat = {};
-  fm.forEach((m, i) => { if (isFinite(m)) byCat[fac[i].cat] = (byCat[fac[i].cat] || 0) + 1; });
+  const byCat = {}, bySub = {};
+  fm.forEach((m, i) => { if (isFinite(m)) {
+    byCat[fac[i].cat] = (byCat[fac[i].cat] || 0) + 1;
+    const o = bySub[fac[i].cat] || (bySub[fac[i].cat] = {});
+    o[fac[i].sub] = (o[fac[i].sub] || 0) + 1;
+  } });
   const counts = KotoWalk.countReach(gr, mask, maxM);
   const pop = KotoWalk.shareBelow(counts, gr.weight, reach);
   const area = KotoWalk.shareBelow(counts, gr.ok, reach);
-  return { noRoad: false, reach, inCircle, byCat, belowPop: pop.below, equalPop: pop.equal,
-           belowArea: area.below, equalArea: area.equal, candidates: loc.nodes.length, gridMs: window.__ref.gridMs };
+  // 年代別（人口基準）：weightsFor(grid, gridReach.ok, 各町丁目の age の値。features と同じ順) → shareBelow
+  const ageShares = { all: { below: pop.below, equal: pop.equal } };
+  for (const k of ['u15', 'a15_64', 'a65', 'a75']) {
+    const w = KotoWalk.weightsFor(grid, gr.ok, blocks.features.map((f) => f.properties.age[k]));
+    const sh = KotoWalk.shareBelow(counts, w, reach);
+    ageShares[k] = { below: sh.below, equal: sh.equal };
+  }
+  return { noRoad: false, reach, inCircle, byCat, bySub, belowPop: pop.below, equalPop: pop.equal,
+           belowArea: area.below, equalArea: area.equal, ageShares, candidates: loc.nodes.length, gridMs: window.__ref.gridMs };
 }"""
 
 # 図の中身：面ごとの値・パスの y 座標から読み戻した高さ・目盛り
@@ -146,21 +182,29 @@ FIT = """() => {
   const pr = panel.getBoundingClientRect();
   const visibleTop = pr.top + panel.clientTop, visibleBottom = pr.top + panel.clientTop + panel.clientHeight;
   const items = {};
-  const add = (name, e) => { if (e) items[name] = R(e); };
+  const add = (name, e) => { if (e && !e.closest('[hidden]')) items[name] = R(e); };
   add('headline-figure', q('#headline-figure'));
   add('sec-circle', q('#sec-circle'));
   add('legend', q('#sec-circle .legend'));
   add('subj-compare', q('#subj-compare'));
+  add('compare-basis', q('#compare-basis'));
+  add('compare-age', q('#compare-age'));
   add('compare-sentence', q('#compare-sentence'));
   add('compare-svg', q('#compare-chart svg'));
+  add('compare-note', q('#compare-note'));
   const texts = [...document.querySelectorAll('#compare-chart svg text')].map((t) => R(t).bottom);
   items['compare-svg-text-max-bottom'] = { bottom: Math.max(...texts), top: 0 };
   add('sec-filter', q('#sec-filter'));
+  add('filter-h', q('#filter-h'));
   const chips = [...document.querySelectorAll('#filter-list button.cat')];
   add('last-chip', chips[chips.length - 1]);
   const rows = new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top)));
   const list = q('#subj-list');
-  return { visibleTop, visibleBottom, items, chipRows: rows.size, scrollTop: panel.scrollTop,
+  // 届く施設の一覧：枠の中に、全体が見えている行の数
+  const ul = q('.reach-list');
+  let liVisible = 0;
+  if (ul) { const u = ul.getBoundingClientRect(); for (const li of ul.querySelectorAll('li')) { const r = li.getBoundingClientRect(); if (r.top >= u.top - 0.5 && r.bottom <= u.bottom + 0.5 && r.bottom <= visibleBottom + 0.5) liVisible++; } }
+  return { visibleTop, visibleBottom, items, chipRows: rows.size, scrollTop: panel.scrollTop, liVisible,
            panelScrollHeight: panel.scrollHeight, panelClientHeight: panel.clientHeight,
            list: list && !list.hidden ? R(list) : null,
            listUl: q('.reach-list') ? { sh: q('.reach-list').scrollHeight, ch: q('.reach-list').clientHeight, oy: getComputedStyle(q('.reach-list')).overflowY } : null };
@@ -188,7 +232,8 @@ OVERFLOW = """() => {
     if (r.right > vw + 0.5 || r.left < -0.5) bad.push(['viewport-x', e.className || tag, Math.round(r.left), Math.round(r.right)]);
     if (panel.contains(e) && (r.right > p.right + 0.5 || r.left < p.left - 0.5)) bad.push(['panel-x', e.className || tag, Math.round(r.left), Math.round(r.right), Math.round(p.right)]);
     const ov = getComputedStyle(e).overflow;
-    if (ov !== 'visible' && e.scrollWidth > e.clientWidth + 1 && !/UL|SVG/i.test(tag)) bad.push(['clipped', e.className || tag, e.scrollWidth, e.clientWidth]);
+    // 届く施設の一覧の名前は、幅 800px 以上では収まらないと「…」で省略する（仕様どおり）ので、text-overflow: ellipsis のものは数えない
+    if (ov !== 'visible' && e.scrollWidth > e.clientWidth + 1 && !/UL|SVG/i.test(tag) && getComputedStyle(e).textOverflow !== 'ellipsis') bad.push(['clipped', e.className || tag, e.scrollWidth, e.clientWidth]);
   }
   return { doc: { sw: document.documentElement.scrollWidth, vw, sh: document.documentElement.scrollHeight, vh: document.documentElement.clientHeight }, bad };
 }"""
@@ -247,6 +292,99 @@ FONTS = """() => {
 }"""
 
 
+# 縦軸の名前（図の左上の横書き1行）：位置、向き、描画域・目盛り・「ここ」のラベルとの重なり
+AXIS = """() => {
+  const svg = document.querySelector('#compare-chart svg');
+  if (!svg) return null;
+  const R = (e) => e.getBoundingClientRect();
+  const sr = R(svg);
+  const all = [...svg.querySelectorAll('.ax-title')];
+  const rot = all.filter((e) => /rotate/.test(e.getAttribute('transform') || ''));
+  const t = svg.querySelector('.ax-title-y');
+  if (!t) return { none: true, nTitles: all.length, rotated: rot.length };
+  const tr = R(t);
+  const others = [...svg.querySelectorAll('.ax-grid line, .ax-y text, path[class^="area-"], .ax-base, .ax-tick line, .ax-x text, .here-line, .here-label, .ax-title:not(.ax-title-y)')];
+  const hits = others.filter((e) => { const r = R(e); return tr.left < r.right - 0.5 && r.left < tr.right - 0.5 && tr.top < r.bottom - 0.5 && r.top < tr.bottom - 0.5; })
+    .map((e) => (e.getAttribute('class') || e.tagName) + ':' + (e.textContent || '').slice(0, 8));
+  const gridTop = Math.min(...[...svg.querySelectorAll('.ax-grid line')].map((e) => R(e).top));
+  const areaTop = Math.min(...[...svg.querySelectorAll('path[class^="area-"]')].map((e) => R(e).top));
+  return { text: t.textContent, transform: t.getAttribute('transform'), wm: getComputedStyle(t).writingMode, fs: parseFloat(getComputedStyle(t).fontSize),
+    w: tr.width, h: tr.height, inSvg: tr.left >= sr.left - 0.5 && tr.top >= sr.top - 0.5 && tr.right <= sr.right + 0.5 && tr.bottom <= sr.bottom + 0.5,
+    aboveGrid: tr.bottom <= gridTop + 0.5, aboveArea: tr.bottom <= areaTop + 0.5, left: tr.left - sr.left, top: tr.top - sr.top,
+    hits, nTitles: all.length, rotated: rot.length, svgH: sr.height };
+}"""
+
+# 図の下の注記：いま出している1つの文の行数・位置
+NOTELAY = """() => {
+  const n = document.getElementById('compare-note');
+  const on = n.querySelector('.note-text.is-on');
+  if (!on) return null;
+  const c = document.querySelector('#compare-chart svg').getBoundingClientRect(), pr = document.getElementById('panel').getBoundingClientRect();
+  const rng = document.createRange(); rng.selectNodeContents(on);
+  const rects = [...rng.getClientRects()];
+  const r = n.getBoundingClientRect();
+  return { text: on.textContent, lines: new Set(rects.map((x) => Math.round(x.top))).size, fs: parseFloat(getComputedStyle(on).fontSize),
+           top: r.top, h: r.height, below: r.top >= c.bottom - 0.5, gap: r.top - c.bottom,
+           inside: rects.every((x) => x.left >= pr.left - 0.5 && x.right <= pr.right + 0.5), lh: parseFloat(getComputedStyle(on).lineHeight) };
+}"""
+
+# 基準や年代を切り替えても動かないはずの要素の位置と大きさ
+STABLE = """() => {
+  const q = (s) => document.querySelector(s), R = (s) => q(s).getBoundingClientRect();
+  const sv = R('#compare-chart svg');
+  return { filterTop: R('#filter-h').top, chartTop: sv.top, chartW: sv.width, chartH: sv.height,
+           noteTop: R('#compare-note').top, noteH: R('#compare-note').height, sentTop: R('#compare-sentence').top, sentH: R('#compare-sentence').height,
+           ageTop: R('#compare-age').top, ageH: R('#compare-age').height, compareH: R('#subj-compare').height,
+           listTop: q('#subj-list') && !q('#subj-list').hidden ? R('#subj-list').top : null };
+}"""
+
+# 届く施設の一覧：1件1行（幅 800px 以上）／折り返し（幅 800px 未満）
+LISTCHK = """() => {
+  const ul = document.querySelector('.reach-list');
+  if (!ul) return null;
+  const lis = [...ul.querySelectorAll('li')];
+  const names = lis.map((li) => li.querySelector('.rl-name'));
+  const cs = getComputedStyle(names[0]);
+  const hs = lis.map((li) => li.getBoundingClientRect().height);
+  const trunc = names.map((n, i) => (n.scrollWidth > n.clientWidth + 1 ? i : -1)).filter((i) => i >= 0);
+  return { n: lis.length, ws: cs.whiteSpace, to: cs.textOverflow, ov: cs.overflowX, maxLiH: Math.max(...hs), minLiH: Math.min(...hs),
+           lh: parseFloat(getComputedStyle(lis[0]).lineHeight), truncated: trunc, firstText: names[0].textContent, firstTrunc: trunc.includes(0),
+           texts: names.map((n) => n.textContent) };
+}"""
+
+# ヒント（#pop）：種類、中身、位置
+POP = """() => {
+  const p = document.getElementById('pop');
+  if (p.hidden || getComputedStyle(p).display === 'none') return { vis: false };
+  const r = p.getBoundingClientRect();
+  const head = p.querySelector('.pop-head');
+  const owner = document.querySelector('[aria-describedby="pop"]');
+  const or = owner ? owner.getBoundingClientRect() : null;
+  return { vis: true, role: p.getAttribute('role'), kind: p.className, text: p.textContent,
+    cat: head ? head.querySelector('strong').textContent : null, total: head ? head.querySelector('.pop-total').textContent : null,
+    rows: [...p.querySelectorAll('.pop-rows li')].map((li) => [li.querySelector('.pop-sub').textContent, li.querySelector('.pop-n').textContent, li.textContent]),
+    none: p.querySelector('.pop-none') ? p.querySelector('.pop-none').textContent : null,
+    scope: p.querySelector('.pop-scope') ? p.querySelector('.pop-scope').textContent : null,
+    rect: { l: r.left, t: r.top, r: r.right, b: r.bottom },
+    fs: Math.min(parseFloat(getComputedStyle(p).fontSize), ...[...p.querySelectorAll('*')].map((e) => parseFloat(getComputedStyle(e).fontSize))),
+    vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight,
+    panelLeft: document.getElementById('panel').getBoundingClientRect().left,
+    owner: owner ? (owner.dataset.cat || owner.className) : null, ownerRect: or ? { l: or.left, t: or.top, r: or.right, b: or.bottom } : null,
+    stacked: getComputedStyle(p).position === 'fixed' };
+}"""
+
+# 操作の帯：「80 m を1分として計算（年代によらず同じ）」と、帯からのはみ出し
+BARCHK = """() => {
+  const bar = document.getElementById('subj-bar'), b = bar.getBoundingClientRect(), vw = document.documentElement.clientWidth;
+  const hints = [...bar.querySelectorAll('.bar-hint')];
+  const hint = hints[hints.length - 1];
+  const out = [...bar.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.left < b.left - 0.5 || r.right > b.right + 0.5 || r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5); })
+    .map((e) => e.className || e.tagName);
+  const hr = hint.getBoundingClientRect();
+  return { text: hint.textContent, out, sw: bar.scrollWidth, cw: bar.clientWidth, right: b.right, vw, hintRight: hr.right, hintLeft: hr.left, h: b.height,
+           fs: parseFloat(getComputedStyle(hint).fontSize), hidden: bar.hidden };
+}"""
+
 # 地名：表示中の地名・周辺の区名・「ある住所」のラベル・左上のボタンの、画面上の矩形と文字の大きさ
 PLACES = """() => {
   const map = document.getElementById('map').getBoundingClientRect();
@@ -298,9 +436,38 @@ def pct_text(share):
     return "%d%%" % math.floor(p + 0.5)
 
 
-def expected_sentence(r, basis):
-    who = "区民" if basis == "pop" else "区内の地点"
-    b, e = r["below" + ("Pop" if basis == "pop" else "Area")], r["equal" + ("Pop" if basis == "pop" else "Area")]
+# 年代（キー、ボタンの文字、文の主語・図の縦軸の名前）。仕様（notes/ui-spec.md）の言い回しをここに書き直したもの
+AGES = [("all", "全年齢", "区民"), ("u15", "15歳未満", "15歳未満の区民"), ("a15_64", "15〜64歳", "15〜64歳の区民"),
+        ("a65", "65歳以上", "65歳以上の区民"), ("a75", "うち75歳以上", "75歳以上の区民")]    # 75歳以上のボタンは「うち」つき（文の主語・縦軸の名前は「75歳以上の区民」）
+AGE_WHO = {k: who for k, _, who in AGES}
+# 図の下の注記（常に1行）。仕様（notes/ui-spec.md）の文言
+NOTE_POP_ALL = "令和2年国勢調査の人口。町丁目内は均等とみなした推計"
+NOTE_POP_AGE = "令和2年国勢調査（年齢不詳を除く）。町丁目内は均等とみなした推計"
+NOTE_AREA = "区内に 100 m 間隔で置いた地点。川や海の上を除く"
+BAR_HINT = "80 m を1分として計算（年代によらず同じ）"
+
+
+def expected_note(basis, age):
+    if basis == "area":
+        return NOTE_AREA
+    return NOTE_POP_ALL if age == "all" else NOTE_POP_AGE
+
+
+def expected_axis_title(basis, age):
+    return ("地点" if basis == "area" else AGE_WHO[age]) + "の割合（%）"
+
+
+def shares_of(r, basis, age="all"):
+    """REF の結果から、基準（と年代）に応じた {below, equal} を取り出す"""
+    if basis == "area":
+        return {"below": r["belowArea"], "equal": r["equalArea"]}
+    return r["ageShares"][age]
+
+
+def expected_sentence(r, basis, age="all"):
+    who = AGE_WHO[age] if basis == "pop" else "区内の地点"
+    sh = shares_of(r, basis, age)
+    b, e = sh["below"], sh["equal"]
     if r["reach"] == 0:
         return "ここから届く施設は 0。%sの %s が同じ状況です" % (who, pct_text(e))
     return "%sの %s は、ここより届く施設が少ない（同じ数は %s）" % (who, pct_text(b), pct_text(e))
@@ -335,6 +502,28 @@ for _n in BLOCK_NAMES:
     if town_of(_n) not in TOWN_NAMES:
         TOWN_NAMES.append(town_of(_n))
 BLOCK_BY_NAME = {b["name"]: b for b in BLOCKS}
+
+# 施設データ（大区分ごとの小区分と件数を、アプリとは別に数える）
+with open(ROOT + "site/data/facilities.json", encoding="utf-8") as _fp:
+    FAC = json.load(_fp)
+CAT_TOTAL = {}
+for _f in FAC:
+    CAT_TOTAL[_f["cat"]] = CAT_TOTAL.get(_f["cat"], 0) + 1
+CATS_BY_COUNT = [c for c, _ in sorted(CAT_TOTAL.items(), key=lambda kv: -kv[1])]     # 13 の大区分（件数の多い順）
+
+
+def subs_in_ward(cat):
+    """俯瞰視点（区全体）の、大区分に含まれる小区分と件数（件数の多い順）"""
+    by = {}
+    for f in FAC:
+        if f["cat"] == cat:
+            by[f["sub"]] = by.get(f["sub"], 0) + 1
+    return sorted(by.items(), key=lambda kv: -kv[1])
+
+
+def subs_from_ref(r, cat):
+    """主観視点（地点から届く施設）の、大区分に含まれる小区分と件数。REF の bySub（ページ内で KotoWalk を呼んで数えた値）から"""
+    return sorted(r["bySub"].get(cat, {}).items(), key=lambda kv: -kv[1])
 
 
 M_PER_DEG_LON = 111320 * math.cos(35.65 * math.pi / 180)    # notes/data-contract.md の式
@@ -602,14 +791,14 @@ def run(p, w, h, tag, full):
         page.click(".basis button:has-text('人口')")
         settle(300)
 
-    def check_chart(label, r, basis="pop"):
+    def check_chart(label, r, basis="pop", age="all"):
         c = page.evaluate(CHART)
         if not c:
             ok(f"{tag} {label}：図がある", False)
             return
         a = c["areas"]
-        sfx = "Pop" if basis == "pop" else "Area"
-        below, equal = r["below" + sfx], r["equal" + sfx]
+        sh = shares_of(r, basis, age)
+        below, equal = sh["below"], sh["equal"]
         sb = (a["below"]["sum"] / 100) if a["below"] else 0.0
         se = (a["equal"]["sum"] / 100) if a["equal"] else 0.0
         sa = (a["above"]["sum"] / 100) if a["above"] else 0.0
@@ -634,6 +823,109 @@ def run(p, w, h, tag, full):
         ok(f"{tag} {label}：図の文字は 15px 以上、文字どうしが重ならない", c["minText"] >= 15 and not c["overlaps"], (c["minText"], c["overlaps"]))
         ok(f"{tag} {label}：「ここ」の縦線とラベル、軸の単位", c["here"] == f"ここ：{r['reach']}施設" and any("施設" in t for t in c["titles"]) and any("%" in t for t in c["titles"]) and all(t.endswith("%") for t in c["yTicks"]), (c["here"], c["titles"], c["yTicks"]))
 
+    def check_axis(label, basis, age):
+        """縦軸の名前は、基準や年代にかかわらず、図の左上に横書きの1行（縦書きの軸名はない）。図の描画域・目盛り・「ここ」のラベルと重ならない"""
+        a = page.evaluate(AXIS)
+        want = expected_axis_title(basis, age)
+        ok(f"{tag} {label}：縦軸の名前「{want}」が、図の左上に横書きの1行（縦書きの軸名はない）",
+           bool(a) and not a.get("none") and a["text"] == want and a["transform"] is None and a["rotated"] == 0 and "vertical" not in a["wm"]
+           and a["w"] > a["h"] and a["h"] < 30 and a["left"] <= 20 and a["top"] <= 30 and a["fs"] >= 15, a)
+        ok(f"{tag} {label}：縦軸の名前は図の枠の中で、描画域の上端より上にあり、面・目盛り・「ここ」のラベル・横軸の名前と重ならない",
+           bool(a) and not a.get("none") and a["inSvg"] and a["aboveGrid"] and a["aboveArea"] and not a["hits"], a)
+
+    def check_note(label, basis, age):
+        """図の下の注記：基準と年代ごとに決まった1行を常に出す（1600×900 では1行）。ほかの2つは見えない"""
+        s = st()
+        want = expected_note(basis, age)
+        n = page.evaluate(NOTELAY)
+        ok(f"{tag} {label}：図の下の注記は仕様どおり（{want}）、見えているのはこの1つだけ",
+           s["note"] == want and s["noteOn"] == 1 and s["noteShown"] == [want] and s["noteAriaHidden"] == 2, (s["note"], s["noteShown"], s["noteAriaHidden"]))
+        ok(f"{tag} {label}：注記は図のすぐ下、14px 以上、パネルの幅に収まる" + ("、1行" if w >= 1600 else ""),
+           bool(n) and n["below"] and n["fs"] >= 14 and n["inside"] and n["gap"] < 12 and (w < 1600 or (n["lines"] == 1 and n["h"] < n["lh"] * 1.5)), n)
+
+    def check_bar(label):
+        """操作の帯：「80 m を1分として計算（年代によらず同じ）」。帯からも画面からもはみ出さない"""
+        bb = page.evaluate(BARCHK)
+        ok(f"{tag} {label}：操作の帯の文言は「{BAR_HINT}」（16px 以上）", bb["text"] == BAR_HINT and bb["fs"] >= 16, (bb["text"], bb["fs"]))
+        ok(f"{tag} {label}：操作の帯から（横にも縦にも）はみ出さず、画面の幅に収まる（帯の右端 {bb['right']:.0f} / 画面 {bb['vw']}）",
+           not bb["out"] and bb["sw"] <= bb["cw"] + 1 and bb["right"] <= bb["vw"] + 0.5 and bb["hintRight"] <= bb["vw"] + 0.5 and bb["hintLeft"] >= -0.5, bb)
+
+    def chip_counts():
+        return page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#filter-list button.cat')].map((c) => [c.dataset.cat, +c.querySelector('.count').textContent.replace(/,/g, '')]))""")
+
+    def check_cat_tips(label, expect, scope, breakdown=False):
+        """13 の大区分それぞれのボタンにカーソルを重ねると、小区分と件数が出る。件数の合計はボタンの件数と一致する。
+        expect = {大区分: [(小区分, 件数), ...]}（アプリとは別に数えた値）、scope = 添え書き（区全体の件数 | 届く施設の内訳）"""
+        chips = chip_counts()
+        bad = []
+        lines = []
+        for cat in CATS_BY_COUNT:
+            if mobile:      # ページ全体がスクロールする画面：先に見える位置へ動かして、スクロールのイベントが落ち着いてからカーソルを重ねる
+                page.evaluate("(c) => document.querySelector(\"button.cat[data-cat='\" + c + \"']\").scrollIntoView({block: 'center'})", cat)
+                settle(120)
+            page.hover("button.cat[data-cat='%s']" % cat)
+            settle(60)
+            pp = page.evaluate(POP)
+            want = expect.get(cat, [])
+            if not pp["vis"]:
+                bad.append((cat, "表示されない"))
+                continue
+            rows = [(r[0], int(r[1].replace(",", ""))) for r in pp["rows"]]
+            total = sum(n for _, n in rows)
+            counts_desc = all(rows[i][1] >= rows[i + 1][1] for i in range(len(rows) - 1))
+            r = pp["rect"]
+            inside = r["l"] >= -0.5 and r["t"] >= -0.5 and r["r"] <= pp["vw"] + 0.5 and r["b"] <= pp["vh"] + 0.5
+            o = pp["ownerRect"]
+            if mobile:
+                no_cover = o is not None and (r["t"] >= o["b"] - 0.5 or r["b"] <= o["t"] + 0.5)
+            else:
+                no_cover = r["r"] <= pp["panelLeft"] + 0.5 and o is not None
+            good = (pp["role"] == "tooltip" and pp["cat"] == cat and sorted(rows) == sorted(want) and counts_desc
+                    and total == chips[cat] and pp["total"] == "%s 施設" % format(chips[cat], ",")
+                    and all(r2[2] == "%s %s" % (r2[0], r2[1]) for r2 in pp["rows"]) and pp["scope"] == scope and pp["owner"] == cat
+                    and (pp["none"] == "届く施設はありません" if (not want) else pp["none"] is None)
+                    and inside and no_cover and pp["fs"] >= 14 and pp["stacked"])
+            if not good:
+                bad.append((cat, pp, want, chips[cat]))
+            lines.append("%s %d：%s" % (cat, chips[cat], "、".join("%s %d" % (a, b) for a, b in rows) if rows else "（届く施設なし）"))
+        ok(f"{tag} {label}：13 の大区分すべてで、カーソルを重ねると小区分と件数が出る（合計 = ボタンの件数、{scope}、画面内、ボタンに重ならない、14px 以上）", not bad and len(lines) == 13, bad[:2])
+        if breakdown:
+            for ln in lines:
+                print(f"BREAKDOWN {tag} {label} {ln}")
+        page.mouse.move(2, 2)
+        settle(60)
+        ok(f"{tag} {label}：ボタンから離れるとヒントが消える", not page.evaluate(POP)["vis"])
+
+    def check_cat_keyboard(label, expect, scope):
+        """キーボード（Tab）でフォーカスしたときも、小区分と件数が出る。Esc で消える。フォーカスが外れると消える"""
+        page.focus("#cat-none")
+        page.keyboard.press("Tab")
+        settle(80)
+        first = page.evaluate("document.activeElement.dataset.cat")
+        pp = page.evaluate(POP)
+        want = expect.get(first, [])
+        rows = [(r[0], int(r[1].replace(",", ""))) for r in pp.get("rows", [])]
+        ok(f"{tag} {label}：Tab で先頭の大区分（{first}）にフォーカスすると、小区分と件数が出る（aria-describedby でボタンに結びつく）",
+           pp["vis"] and pp["cat"] == first and sorted(rows) == sorted(want) and pp["owner"] == first and pp["scope"] == scope, (pp, want))
+        page.keyboard.press("Tab")
+        settle(80)
+        second = page.evaluate("document.activeElement.dataset.cat")
+        pp2 = page.evaluate(POP)
+        rows2 = [(r[0], int(r[1].replace(",", ""))) for r in pp2.get("rows", [])]
+        ok(f"{tag} {label}：次の大区分（{second}）に Tab で移ると、ヒントもその大区分に変わる（前のものは消える）",
+           second != first and pp2["vis"] and pp2["cat"] == second and sorted(rows2) == sorted(expect.get(second, [])) and pp2["owner"] == second and
+           page.evaluate("document.querySelectorAll('[aria-describedby=pop]').length") == 1, (second, pp2))
+        page.keyboard.press("Escape")
+        settle(60)
+        ok(f"{tag} {label}：Esc でヒントが消える（フォーカスは大区分のボタンのまま）", not page.evaluate(POP)["vis"] and page.evaluate("document.activeElement.dataset.cat") == second)
+        page.keyboard.press("Shift+Tab")
+        page.keyboard.press("Tab")
+        settle(80)
+        ok(f"{tag} {label}：フォーカスし直すとまた出る", page.evaluate(POP)["vis"])
+        page.evaluate("document.activeElement.blur()")
+        settle(60)
+        ok(f"{tag} {label}：フォーカスが外れるとヒントが消える", not page.evaluate(POP)["vis"])
+
     # ======================= 俯瞰視点
     s = st()
     ok(f"{tag} 俯瞰視点：{N_FAC} 施設、点 {N_FAC}、絞り込み 13、横棒 13", s["view"] == "overview" and s["num"] == str(N_FAC) and s["facShown"] == N_FAC and s["dotsReached"] == 0, (s["num"], s["facShown"]))
@@ -648,6 +940,32 @@ def run(p, w, h, tag, full):
     head_ov = page.evaluate(HEAD)
     src = page.evaluate(SRC)
     shot("1-overview")
+
+    # ---- 大区分のボタンにカーソルを重ねる・キーボードでフォーカスすると、小区分と件数が出る（俯瞰視点：区全体の件数）
+    exp_ward = {c: subs_in_ward(c) for c in CATS_BY_COUNT}
+    ok(f"{tag} 施設データ：「子育て」は「こども家庭支援センター 8」「こどもプラザ 1」の 9 施設だけ（facilities.json の sub）", exp_ward["子育て"] == [("こども家庭支援センター", 8), ("こどもプラザ", 1)], exp_ward["子育て"])
+    if mobile:
+        page.evaluate("document.querySelector(\"button.cat[data-cat='子育て']\").scrollIntoView({block: 'center'})")
+        settle(150)
+    page.hover("button.cat[data-cat='子育て']")
+    settle(100)
+    pp = page.evaluate(POP)
+    ok(f"{tag} 俯瞰視点：「子育て」にカーソルを重ねると「こども家庭支援センター 8」「こどもプラザ 1」と、合計 9 施設、「区全体の件数」が出る",
+       pp["vis"] and pp["cat"] == "子育て" and pp["total"] == "9 施設" and [r_[2] for r_ in pp["rows"]] == ["こども家庭支援センター 8", "こどもプラザ 1"] and pp["scope"] == "区全体の件数", pp)
+    shot("20-cat-tip-kosodate-overview")
+    page.mouse.move(2, 2)
+    settle(60)
+    check_cat_tips("俯瞰視点", exp_ward, "区全体の件数", breakdown=True)
+    check_cat_keyboard("俯瞰視点", exp_ward, "区全体の件数")
+    page.focus("#cat-none")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    settle(100)
+    ok(f"{tag} 俯瞰視点：キーボードでフォーカスした大区分（{page.evaluate('document.activeElement.dataset.cat')}）のヒントが出ている", page.evaluate(POP)["vis"])
+    shot("21-cat-tip-keyboard-overview")
+    page.evaluate("document.activeElement.blur()")
+    settle(60)
 
     # ---- 地名（俯瞰視点、区全体が見える倍率）
     pl = place_basic(page, tag, "俯瞰・区全体", "town")
@@ -847,6 +1165,9 @@ def run(p, w, h, tag, full):
     ok(f"{tag} 操作の帯：地点ボタン 9 つ、帯は地図の上（地図に重ならない）", g["bar"] and g["presets"] == 9 and g["barBottom"] <= g["mapTop"] + 0.5, (g["presets"], g["barBottom"], g["mapTop"]))
     shot("3-subjective-no-point")
     ok(f"{tag} 地点が未選択：はみ出しなし", not overflow()["bad"], overflow()["bad"])
+    # 主観視点で地点が未選択のときは、ボタンの件数が区全体の件数なので、ヒントの小区分と件数も区全体（「区全体の件数」）
+    ok(f"{tag} 地点が未選択：大区分の見出しの添え書きは「（区全体の件数）」", page.evaluate("document.getElementById('filter-note').textContent") == "（区全体の件数）")
+    check_cat_tips("主観視点・地点が未選択", exp_ward, "区全体の件数")
 
     # ======================= 東雲一丁目・10分
     pick_preset("東雲一丁目", 10)
@@ -886,6 +1207,8 @@ def run(p, w, h, tag, full):
             bad = {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"] and not (fit["items"][k]["bottom"] <= v1 + 0.5)}
             ok(f"{tag} 東雲一丁目・10分：見出し・円との比較・区内全体との比較（文・図・目盛り）・絞り込みの下端が、スクロールせずにパネルの表示範囲（〜{v1:.0f}）に入る",
                not bad and all(k in fit["items"] for k in names) and fit["scrollTop"] == 0, (bad, {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"]}))
+            ok(f"{tag} 届く施設の一覧が 2 件以上、枠の中に全体が見える（{fit['liVisible']} 件）", fit["liVisible"] >= 2, fit["liVisible"])
+            ok(f"{tag} 年代のボタン（基準の下の1行）も、スクロールせずにパネルの表示範囲に入る", "compare-age" in fit["items"] and fit["items"]["compare-age"]["bottom"] <= v1 + 0.5 and fit["items"]["compare-age"]["top"] >= fit["items"]["compare-basis"]["bottom"] - 0.5, (fit["items"].get("compare-age"), fit["items"].get("compare-basis")))
             ok(f"{tag} 絞り込みのボタンは 3〜4 行（{fit['chipRows']} 行）", 3 <= fit["chipRows"] <= 4, fit["chipRows"])
             ok(f"{tag} 一覧の枠がパネルの残りの高さにある（上端 {fit['list']['top']:.0f} 〜 下端 {fit['list']['bottom']:.0f}）", fit["list"] and fit["list"]["top"] < v1 - 60 and fit["list"]["bottom"] <= v1 + 0.5, fit["list"])
             ok(f"{tag} パネルの順：見出し → 円 → 区内全体 → 絞り込み → 一覧", (fit["items"]["headline-figure"]["bottom"] <= fit["items"]["sec-circle"]["top"] + 0.5 <= fit["items"]["subj-compare"]["top"] + 1 and fit["items"]["subj-compare"]["bottom"] <= fit["items"]["sec-filter"]["top"] + 0.5 and fit["items"]["sec-filter"]["bottom"] <= fit["list"]["top"] + 0.5), fit["items"])
@@ -918,6 +1241,20 @@ def run(p, w, h, tag, full):
         ok(f"{tag} 選んでいる大区分の件数の合計 = 見出しの数字 {s['num']}", sum(int(cnt) for _, cnt, pressed, _ in chips["pairs"] if pressed == "true") == int(s["num"]), chips["pairs"])
         ok(f"{tag} 届く施設が 0 件の大区分だけが控えめな表示", all(zero == (cnt == "0") for _, cnt, _, zero in chips["pairs"]), chips["pairs"])
         ok(f"{tag} 大区分の見出しに「（届く施設の内訳）」と添える", chips["note"] == "（届く施設の内訳）", chips["note"])
+        # 大区分のボタンにカーソルを重ねる・フォーカスすると、その大区分の小区分と件数（ボタンと同じ範囲＝届く施設の内訳）が出る
+        exp_reach = {c: subs_from_ref(r, c) for c in CATS_BY_COUNT}
+        check_cat_tips("東雲一丁目・10分", exp_reach, "届く施設の内訳")
+        check_cat_keyboard("東雲一丁目・10分", exp_reach, "届く施設の内訳")
+        # 絞り込みで大区分を外しても、ヒントの件数は「届く施設の内訳」のまま（ボタンの件数と同じ）
+        page.click("#cat-none")
+        settle(200)
+        check_cat_tips("東雲一丁目・10分・絞り込みをすべて外した状態", exp_reach, "届く施設の内訳")
+        page.click("#cat-all")
+        settle(200)
+
+    check_bar("東雲一丁目・10分")
+    check_note("東雲一丁目・10分・全年齢", "pop", "all")
+    check_axis("東雲一丁目・10分・全年齢", "pop", "all")
 
     # はみ出し
     ofl = overflow()
@@ -1105,6 +1442,279 @@ def run(p, w, h, tag, full):
     ok(f"{tag} 基準ボタンのフォーカスが残る", page.evaluate("document.activeElement && document.activeElement.dataset && document.activeElement.dataset.basis") == "area")
     shot("6-basis-area")
     page.click(".basis button:has-text('人口')"); settle(300)
+
+
+    # ======================= 年代別の比較（人口基準）
+    def age_btn(key):
+        page.click("#compare-age button[data-age='%s']" % key)
+        settle(300)
+
+    def check_stable(label):
+        """基準（人口／面積）と年代（5つ）を切り替えても、絞り込みの見出しの上端・図の大きさ・注記と文の位置と高さが変わらない"""
+        page.click(".basis button:has-text('人口')")
+        settle(200)
+        rows = []
+        for key, btn, who in AGES:
+            age_btn(key)
+            rows.append(("人口・" + btn, page.evaluate(STABLE)))
+        page.click(".basis button:has-text('面積')")
+        settle(250)
+        rows.append(("面積", page.evaluate(STABLE)))
+        page.click(".basis button:has-text('人口')")
+        settle(250)
+        rows.append(("人口に戻す", page.evaluate(STABLE)))
+        base = rows[0][1]
+        diffs = {}
+        for name, v in rows[1:]:
+            d = {k: round(v[k] - base[k], 2) for k in base if base[k] is not None and v[k] is not None and abs(v[k] - base[k]) > 0.5}
+            if d:
+                diffs[name] = d
+        ok(f"{tag} {label}：基準（人口・面積）と年代（5つ）を切り替えても、絞り込みの見出しの上端（{base['filterTop']:.0f}）・図の大きさ（{base['chartW']:.0f}×{base['chartH']:.0f}）・文と注記の位置と高さが変わらない（{len(rows)} 状態）",
+           not diffs and all(v["listTop"] is None or abs(v["listTop"] - base["listTop"]) <= 0.5 for _, v in rows), diffs or [(n, v["listTop"]) for n, v in rows])
+        age_btn("all")
+
+    def check_list_lines(label):
+        """届く施設の一覧：幅 800px 以上は1件1行（収まらない名前は「…」で省略、カーソルを重ねると全体）、幅 800px 未満は折り返して全体が読める"""
+        page.evaluate("document.querySelector('.reach-list').scrollTop = 0")
+        settle(60)
+        L = page.evaluate(LISTCHK)
+        if L is None:
+            ok(f"{tag} {label}：届く施設の一覧がある", False)
+            return None
+        if not mobile:
+            one_line = L["maxLiH"] <= L["lh"] + 8 + 1.5
+            ok(f"{tag} {label}：一覧は1件1行（全 {L['n']} 件の高さ {L['minLiH']:.1f}〜{L['maxLiH']:.1f}px、1行 = {L['lh'] + 9:.1f}px）で、収まらない名前は「…」で省略（white-space: {L['ws']}、text-overflow: {L['to']}、省略 {len(L['truncated'])} 件）",
+               one_line and L["ws"] == "nowrap" and L["to"] == "ellipsis" and L["ov"] == "hidden", L)
+            if L["truncated"]:
+                i = L["truncated"][0]
+                sel = ".reach-list li:nth-child(%d) .rl-name" % (i + 1)
+                page.hover(sel)
+                settle(100)
+                pp = page.evaluate(POP)
+                nm = page.evaluate("(s) => { const e = document.querySelector(s); const r = e.getBoundingClientRect(); return { text: e.textContent, l: r.left, t: r.top, b: r.bottom, w: r.width }; }", sel)
+                ok(f"{tag} {label}：省略された名前（{L['texts'][i][:14]}…）にカーソルを重ねると、全体「{L['texts'][i]}」が出る（画面内、名前の位置に重なる）",
+                   pp["vis"] and pp["kind"] == "pop pop-name" and pp["text"] == L["texts"][i] == nm["text"] and pp["rect"]["l"] >= -0.5 and pp["rect"]["r"] <= pp["vw"] + 0.5
+                   and pp["rect"]["t"] >= -0.5 and pp["rect"]["b"] <= pp["vh"] + 0.5 and pp["rect"]["l"] <= nm["l"] + 0.5 and pp["rect"]["r"] - pp["rect"]["l"] > nm["w"] and pp["fs"] >= 16, (pp, nm))
+                shot("22-list-name-pop")
+                page.mouse.move(2, 2)
+                settle(60)
+                ok(f"{tag} {label}：カーソルを離すと全体の表示が消える", not page.evaluate(POP)["vis"])
+            full = [k for k in range(L["n"]) if k not in L["truncated"]]
+            if full:
+                sel = ".reach-list li:nth-child(%d) .rl-name" % (full[0] + 1)
+                if page.evaluate("(s) => { const e = document.querySelector(s), u = document.querySelector('.reach-list').getBoundingClientRect(), r = e.getBoundingClientRect(); return r.top >= u.top && r.bottom <= u.bottom; }", sel):
+                    page.hover(sel)
+                    settle(100)
+                    ok(f"{tag} {label}：省略されていない名前にカーソルを重ねても、全体の表示は出ない", not page.evaluate(POP)["vis"])
+                    page.mouse.move(2, 2)
+        else:
+            wrapped = L["maxLiH"] > L["lh"] + 8 + 1.5
+            ok(f"{tag} {label}：幅 {w}px では、これまでどおり折り返して全体が読める（white-space: {L['ws']}、省略なし、折り返した行あり）",
+               L["ws"] == "normal" and L["to"] == "clip" and L["truncated"] == [] and wrapped, L)
+        return L
+
+    def check_matrix():
+        """1600×900：用意した 9 地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= 81 通り。
+        パネルがスクロールせず、届く施設が 2 件以上なら一覧の枠の中に 2 件以上の全体が見える。注記は1行。一覧は1件1行"""
+        names = [pr_["name"] for pr_ in page.evaluate("KotoApp.data.presets")]
+        assert len(names) == 9
+        bad = []
+        n = 0
+        tops = {}
+        two_plus = 0
+        for nm in names:
+            for mins in (5, 10, 15):
+                for key in ("all", "u15", "a75"):
+                    page.evaluate("([nm, m, a]) => { const pr = KotoApp.data.presets.find((p) => p.name === nm); KotoApp.setState({ minutes: m, age: a, basis: 'pop' }); KotoApp.setPoint({ lon: pr.lon, lat: pr.lat, preset: nm }); }", [nm, mins, key])
+                    settle(70)
+                    n += 1
+                    s_ = st()
+                    fit_ = page.evaluate(FIT)
+                    v1_ = fit_["visibleBottom"]
+                    reach_ = int(s_["num"])
+                    names_ = ["headline-figure", "sec-circle", "legend", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "compare-note", "sec-filter", "last-chip"]
+                    over = {k: round(fit_["items"][k]["bottom"], 1) for k in names_ if k in fit_["items"] and fit_["items"][k]["bottom"] > v1_ + 0.5}
+                    miss = [k for k in names_ if k not in fit_["items"]]
+                    L_ = page.evaluate(LISTCHK)
+                    nl = page.evaluate(NOTELAY)
+                    problems = []
+                    if over or miss:
+                        problems.append(("下端", over, miss))
+                    if fit_["scrollTop"] != 0 or fit_["panelScrollHeight"] > fit_["panelClientHeight"] + 1:
+                        problems.append(("パネルがスクロールする", fit_["panelScrollHeight"], fit_["panelClientHeight"]))
+                    if s_["listItems"] != reach_:
+                        problems.append(("一覧の件数", s_["listItems"], reach_))
+                    if reach_ >= 2:
+                        two_plus += 1
+                        if fit_["liVisible"] < 2 or fit_["list"]["bottom"] > v1_ + 0.5:
+                            problems.append(("一覧が2件見えない", fit_["liVisible"], fit_["list"]))
+                    if reach_ >= 1 and L_ and L_["maxLiH"] > L_["lh"] + 8 + 1.5:
+                        problems.append(("一覧が1件1行でない", L_["maxLiH"]))
+                    if not nl or nl["lines"] != 1 or nl["h"] >= nl["lh"] * 1.5:
+                        problems.append(("注記が1行でない", nl))
+                    tops.setdefault((nm, mins), []).append(round(fit_["items"]["filter-h"]["top"], 1))
+                    if problems:
+                        bad.append((nm, mins, key, problems))
+        flat = {k: v for k, v in tops.items() if len(set(v)) != 1}
+        ok(f"{tag} 1600×900：9 地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= {n} 通りすべてで、パネルがスクロールせず、見出し〜絞り込みの下端が表示範囲に入り、"
+           f"届く施設が 2 件以上（{two_plus} 通り）なら一覧の枠の中に 2 件以上が全体で見え、一覧は1件1行、注記は1行", n == 81 and not bad, bad[:3])
+        ok(f"{tag} 1600×900：同じ地点・分数なら、年代を切り替えても絞り込みの見出しの上端が変わらない（{len(tops)} 組）", not flat, flat)
+        print(f"MATRIX {tag} {n} 通り、問題 {len(bad)} 件、届く施設 2 件以上 {two_plus} 通り")
+
+    def check_age(label, r, shot_name=None, fit_check=False, ages=AGES, shot_keys=("u15", "a15_64", "a65", "a75")):
+        """各年代のボタンを押し、文・図・縦軸の名前・注記が仕様どおりで、REF（ageShares）と一致することを確かめる。
+        fit_check = True（1600×900）：年代を選んで注記が出た状態でも、パネルをスクロールせずに全部見え、一覧が 2 件以上見える。"""
+        for key, btn, who in ages:
+            age_btn(key)
+            s = st()
+            lab = f"{label}・{btn}"
+            exp = expected_sentence(r, "pop", key)
+            ok(f"{tag} {lab}：文が仕様どおり（{exp}）", s["sentence"] == exp, (s["sentence"], exp))
+            if r["reach"] == 0:
+                ok(f"{tag} {lab}：届く施設 0 の文は「ここから届く施設は 0。{who}の ○% が同じ状況です」",
+                   s["sentence"].startswith("ここから届く施設は 0。%sの " % who) and s["sentence"].endswith(" が同じ状況です"), s["sentence"])
+            ok(f"{tag} {lab}：ボタンの選択（aria-pressed）が 1 つだけで、いまの年代・フォーカスが残る",
+               s["agePressed"] == [key] and s["age"] == key and page.evaluate("document.activeElement && document.activeElement.dataset && document.activeElement.dataset.age") == key,
+               (s["agePressed"], s["age"]))
+            check_chart(lab, r, "pop", key)
+            c = page.evaluate(CHART)
+            ok(f"{tag} {lab}：縦軸の名前が「{who}の割合（%）」", who + "の割合（%）" in c["titles"] and not any(t.endswith("の割合（%）") and t != who + "の割合（%）" for t in c["titles"]), c["titles"])
+            check_axis(lab, "pop", key)
+            check_note(lab, "pop", key)
+            ofl = overflow()
+            ok(f"{tag} {lab}：はみ出し・重なりなし", not ofl["bad"] and ofl["doc"]["sw"] <= ofl["doc"]["vw"], json.dumps(ofl["bad"], ensure_ascii=False)[:300])
+            if fit_check:
+                fit = page.evaluate(FIT)
+                v1 = fit["visibleBottom"]
+                names = ["headline-figure", "sec-circle", "legend", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "sec-filter", "last-chip"]
+                names.append("compare-note")
+                bad = {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"] and not (fit["items"][k]["bottom"] <= v1 + 0.5)}
+                missing = [k for k in names if k not in fit["items"]]
+                ok(f"{tag} {lab}：見出し・円との比較・区内全体との比較（基準と年代、文、図の横軸の目盛り、注記）・絞り込みが、スクロールせずにパネルの表示範囲（〜" + f"{v1:.0f}" + "）に入る",
+                   not bad and not missing and fit["scrollTop"] == 0 and fit["panelScrollHeight"] <= fit["panelClientHeight"] + 1, (bad, missing, fit["scrollTop"], fit["panelScrollHeight"], fit["panelClientHeight"]))
+                if r["reach"] >= 2:
+                    ok(f"{tag} {lab}：届く施設の一覧が 2 件以上、枠の中に全体が見える（{fit['liVisible']} 件、一覧の枠 {fit['list']['top']:.0f}〜{fit['list']['bottom']:.0f}）", fit["liVisible"] >= 2 and fit["list"]["bottom"] <= v1 + 0.5, (fit["liVisible"], fit["list"]))
+            if shot_name and key in shot_keys:
+                if mobile:
+                    page.evaluate("document.getElementById('subj-compare').scrollIntoView({block: 'start'})"); settle(300)
+                shot(f"{shot_name}-{key}")
+                if mobile:
+                    scroll_top()
+
+    ages_ui = st()
+    ok(f"{tag} 年代：ボタンの文字が「全年齢」「15歳未満」「15〜64歳」「65歳以上」「うち75歳以上」。人口基準の既定は「全年齢」、注記は人口・全年齢の文言",
+       ages_ui["ageVisible"] and ages_ui["ageLabels"] == ["全年齢", "15歳未満", "15〜64歳", "65歳以上", "うち75歳以上"] == [b for _, b, _ in AGES] and ages_ui["agePressed"] == ["all"] and ages_ui["age"] == "all" and ages_ui["note"] == NOTE_POP_ALL, ages_ui)
+    ok(f"{tag} 年代：" + ("基準の下の 1 行に並ぶ" if not mobile else "1 行に収まらない幅では折り返す（390px 幅）"),
+       (ages_ui["ageRows"] == 1) if not mobile else (ages_ui["ageRows"] >= 2), ages_ui["ageRows"])
+    af = page.evaluate("""() => ({ min: Math.min(...[...document.querySelectorAll('#compare-age button')].map((b) => parseFloat(getComputedStyle(b).fontSize))),
+      h: Math.min(...[...document.querySelectorAll('#compare-age button')].map((b) => b.getBoundingClientRect().height)),
+      below: document.querySelector('#compare-age').getBoundingClientRect().top >= document.querySelector('#compare-basis').getBoundingClientRect().bottom - 0.5,
+      label: document.querySelector('#compare-age').getAttribute('aria-label') })""")
+    ok(f"{tag} 年代：ボタンの文字は 16px 以上、基準のボタンの下にある", af["min"] >= 16 and af["below"] and af["h"] >= 30, af)
+
+    # --- 東雲一丁目・10分（全大区分）：各年代
+    pr = preset("東雲一丁目")
+    r = ref(pr["lon"], pr["lat"], 10)
+    ages_all = {k: (round(100 * r["ageShares"][k]["below"], 2), round(100 * r["ageShares"][k]["equal"], 2)) for k, _, _ in AGES}
+    print(tag, "年代別 東雲一丁目・10分（全大区分）REF 少ない%・同じ数%:", json.dumps(ages_all, ensure_ascii=False))
+    ok(f"{tag} 年代：重みの付け直しが効いている（東雲一丁目・10分の「少ない」は年代で変わる）", len({round(v[0], 6) for v in ages_all.values()}) == 5, ages_all)
+    check_age("東雲一丁目・10分", r, shot_name="15-age", fit_check=(not mobile and h >= 900))
+    age_btn("all")
+    check_stable("東雲一丁目・10分")
+
+    # --- 面積基準では年代のボタンと注記を出さない。人口基準に戻すと、選んでいた年代が保たれる
+    age_btn("a65")
+    page.click(".basis button:has-text('面積')"); settle(300)
+    s = st()
+    ok(f"{tag} 面積基準：年代のボタンは見えず（フォーカスもできない）、注記は面積の文言（選んでいた年代 {s['age']} は state に残る）",
+       not s["ageVisible"] and s["ageFocusable"] == 0 and s["note"] == NOTE_AREA and s["age"] == "a65" and s["basis"] == "area", (s["ageVisible"], s["ageFocusable"], s["note"], s["age"]))
+    check_note("面積基準", "area", "a65")
+    check_axis("面積基準", "area", "a65")
+    ok(f"{tag} 面積基準：文は「区内の地点の ○%…」で、年代は使わない", s["sentence"] == expected_sentence(r, "area", "a65") and s["sentence"].startswith("区内の地点の "), s["sentence"])
+    c = page.evaluate(CHART)
+    ok(f"{tag} 面積基準：縦軸は「地点の割合（%）」", "地点の割合（%）" in c["titles"] and not any("65歳" in t for t in c["titles"]), c["titles"])
+    check_chart("東雲一丁目・10分（面積・年代は65歳以上を保持）", r, "area")
+    shot("16-age-area-hides-buttons")
+    page.click(".basis button:has-text('人口')"); settle(300)
+    s = st()
+    ok(f"{tag} 人口基準に戻すと、選んでいた年代（65歳以上）が保たれる（ボタン・文・注記・図）",
+       s["ageVisible"] and s["agePressed"] == ["a65"] and s["sentence"] == expected_sentence(r, "pop", "a65") and s["note"] == NOTE_POP_AGE, (s["agePressed"], s["sentence"], s["note"]))
+    check_chart("東雲一丁目・10分（面積から人口に戻した65歳以上）", r, "pop", "a65")
+    # 地点・分数を変えても年代は保たれ、その地点の値を年代の重みで求め直す
+    pick_preset("豊洲五丁目", 10)
+    pt = preset("豊洲五丁目")
+    rt = ref(pt["lon"], pt["lat"], 10)
+    s = st()
+    ok(f"{tag} 地点を変えても年代（65歳以上）が保たれ、文が REF と一致（豊洲五丁目・10分）", s["age"] == "a65" and s["sentence"] == expected_sentence(rt, "pop", "a65") and s["note"] == NOTE_POP_AGE, (s["sentence"], expected_sentence(rt, "pop", "a65")))
+    check_chart("豊洲五丁目・10分・65歳以上", rt, "pop", "a65")
+    pick_preset("東雲一丁目", 10)
+    age_btn("all")
+
+    # --- 大区分を「子育て」だけにする：子どもの人口で見た分布
+    page.click("#cat-none"); settle(300)
+    page.click("button.cat[data-cat='子育て']"); settle(500)
+    rk = ref(pr["lon"], pr["lat"], 10, ["子育て"])
+    ages_k = {k: (round(100 * rk["ageShares"][k]["below"], 2), round(100 * rk["ageShares"][k]["equal"], 2)) for k, _, _ in AGES}
+    print(tag, "年代別 東雲一丁目・10分（子育てだけ）REF 届く施設数:", rk["reach"], "少ない%・同じ数%:", json.dumps(ages_k, ensure_ascii=False))
+    s = st()
+    ok(f"{tag} 子育てだけ：東雲一丁目・10分の見出し = REF（{rk['reach']} 施設）", s["num"] == str(rk["reach"]), s["num"])
+    check_age("東雲一丁目・10分・子育てだけ", rk, shot_name="17-age-kosodate-shinonome", fit_check=(not mobile and h >= 900), shot_keys=("u15", "a75"))
+    # 子育てだけで 1 施設に届く地点（豊洲五丁目・10分）：「少ない」が 0% でない例
+    age_btn("all")
+    pick_preset("豊洲五丁目", 10)
+    rk2 = ref(pt["lon"], pt["lat"], 10, ["子育て"])
+    ages_k2 = {k: (round(100 * rk2["ageShares"][k]["below"], 2), round(100 * rk2["ageShares"][k]["equal"], 2)) for k, _, _ in AGES}
+    print(tag, "年代別 豊洲五丁目・10分（子育てだけ）REF 届く施設数:", rk2["reach"], "少ない%・同じ数%:", json.dumps(ages_k2, ensure_ascii=False))
+    check_age("豊洲五丁目・10分・子育てだけ", rk2, shot_name="18-age-kosodate-toyosu", fit_check=(not mobile and h >= 900), shot_keys=("u15", "a75"))
+    check_stable("豊洲五丁目・10分・子育てだけ")
+    age_btn("all")
+    page.click("#cat-all"); settle(300)
+    pick_preset("東雲一丁目", 10)
+
+    # --- 届く施設が 0 の地点（有明一丁目・5分）：各年代の文
+    pick_preset("有明一丁目", 5)
+    pa = preset("有明一丁目")
+    ra = ref(pa["lon"], pa["lat"], 5)
+    ages_a = {k: round(100 * ra["ageShares"][k]["equal"], 2) for k, _, _ in AGES}
+    print(tag, "年代別 有明一丁目・5分 REF 届く施設数:", ra["reach"], "同じ状況%:", json.dumps(ages_a, ensure_ascii=False))
+    ok(f"{tag} 有明一丁目・5分：届く施設 0（REF = {ra['reach']}）", ra["reach"] == 0 and st()["num"] == "0", ra["reach"])
+    check_age("有明一丁目・5分（0 件）", ra, shot_name="19-age-ariake-5", fit_check=False, shot_keys=("u15", "a75"))
+    check_stable("有明一丁目・5分（0 件）")
+    age_btn("all")
+    pick_preset("東雲一丁目", 10)
+    scroll_top()
+
+    # ======================= 画面仕様の改め：南砂二丁目・10分・15歳未満（先頭の施設名が長く、一覧が1件しか見えなかった組み合わせ）
+    pick_preset("南砂二丁目", 10)
+    pm = preset("南砂二丁目")
+    rm = ref(pm["lon"], pm["lat"], 10)
+    age_btn("u15")
+    s = st()
+    ok(f"{tag} 南砂二丁目・10分・15歳未満：見出し = REF（{rm['reach']} 施設）、文が仕様どおり", s["num"] == str(rm["reach"]) and s["sentence"] == expected_sentence(rm, "pop", "u15"), (s["num"], s["sentence"]))
+    Lm = check_list_lines("南砂二丁目・10分・15歳未満")
+    if not mobile:
+        ok(f"{tag} 南砂二丁目・10分・15歳未満：先頭の施設名「{Lm['firstText']}」は長く、一覧で省略される（1行のまま）", Lm["firstTrunc"], Lm["firstText"])
+        fm_ = page.evaluate(FIT)
+        ok(f"{tag} 南砂二丁目・10分・15歳未満：一覧の枠の中に 2 件以上が全体で見える（{fm_['liVisible']} 件）" + ("。パネルはスクロールしない" if h >= 900 else ""),
+           fm_["liVisible"] >= 2 and (h < 900 or (fm_["panelScrollHeight"] <= fm_["panelClientHeight"] + 1 and fm_["scrollTop"] == 0 and fm_["list"]["bottom"] <= fm_["visibleBottom"] + 0.5)), fm_)
+    shot("23-minamisuna-10-u15")
+    # 地点から届く施設の内訳（南砂二丁目）：大区分ごとの小区分と件数
+    exp_m = {c: subs_from_ref(rm, c) for c in CATS_BY_COUNT}
+    check_cat_tips("南砂二丁目・10分", exp_m, "届く施設の内訳")
+    if mobile:
+        page.evaluate("document.querySelector(\"button.cat[data-cat='公園・河川']\").scrollIntoView({block: 'center'})")
+        settle(150)
+    page.hover("button.cat[data-cat='公園・河川']")
+    settle(100)
+    shot("24-cat-tip-subjective")
+    page.mouse.move(2, 2)
+    check_stable("南砂二丁目・10分")
+    check_bar("南砂二丁目・10分")
+    if not mobile and h >= 900:
+        check_matrix()
+    age_btn("all")
+    pick_preset("東雲一丁目", 10)
+    scroll_top()
 
     # ======================= 1%未満・99%超（実データで起きる地点）
     if full:
@@ -1307,6 +1917,46 @@ def run_md(p):
     page.evaluate("document.getElementById('panel').scrollTop = document.getElementById('panel').scrollHeight"); settle(300)
     shot("3b-panel-scrolled")
     page.evaluate("document.getElementById('panel').scrollTop = 0")
+    # 年代：ボタン 5 つが基準の下に並び、選ぶと文・図・縦軸の名前・注記が変わる（はみ出し・重なりなし）
+    ui = page.evaluate(READ)
+    ok(f"{tag} 年代：ボタンの文字が「全年齢」「15歳未満」「15〜64歳」「65歳以上」「うち75歳以上」、既定は全年齢（注記は人口・全年齢の文言）", ui["ageVisible"] and ui["ageLabels"] == ["全年齢", "15歳未満", "15〜64歳", "65歳以上", "うち75歳以上"] and ui["agePressed"] == ["all"] and ui["note"] == NOTE_POP_ALL, ui["ageLabels"])
+    for key, btn, who in AGES[1:]:
+        page.click("#compare-age button[data-age='%s']" % key); settle(300)
+        ui = page.evaluate(READ)
+        c = page.evaluate(CHART)
+        ofl = overflow()
+        ok(f"{tag} 年代「{btn}」：文の主語・縦軸の名前・注記が仕様どおり、はみ出し・重なりなし",
+           ui["sentence"].startswith(who + "の ") and who + "の割合（%）" in c["titles"] and ui["note"] == NOTE_POP_AGE and not c["overlaps"] and not ofl["bad"], (ui["sentence"], c["titles"], ui["note"], c["overlaps"], ofl["bad"]))
+        if key in ("u15", "a75"):
+            shot(f"3c-age-{key}")
+            page.evaluate("document.getElementById('panel').scrollTop = document.getElementById('panel').scrollHeight"); settle(200)
+            shot(f"3d-age-{key}-panel-scrolled")
+            page.evaluate("document.getElementById('panel').scrollTop = 0")
+    page.click("#compare-age button[data-age='all']"); settle(300)
+    # 操作の帯、図の下の注記、縦軸の名前、一覧の1件1行、基準と年代を切り替えても動かないこと
+    bb = page.evaluate(BARCHK)
+    ok(f"{tag} 操作の帯の文言は「{BAR_HINT}」、帯からも画面からもはみ出さない", bb["text"] == BAR_HINT and not bb["out"] and bb["sw"] <= bb["cw"] + 1 and bb["right"] <= bb["vw"] + 0.5, bb)
+    L = page.evaluate(LISTCHK)
+    ok(f"{tag} 届く施設の一覧は1件1行（{L['minLiH']:.1f}〜{L['maxLiH']:.1f}px）、収まらない名前は「…」で省略（{len(L['truncated'])} 件）", L["maxLiH"] <= L["lh"] + 9.5 and L["ws"] == "nowrap" and L["to"] == "ellipsis" and L["truncated"], L)
+    rows = []
+    page.evaluate("document.getElementById('panel').scrollTop = 0")
+    for basis_btn, age_key in (("人口", "all"), ("人口", "u15"), ("人口", "a15_64"), ("人口", "a65"), ("人口", "a75"), ("面積", "a75"), ("人口", "a75")):
+        page.click(".basis button:has-text('%s')" % basis_btn); settle(150)
+        if basis_btn == "人口":
+            page.click("#compare-age button[data-age='%s']" % age_key); settle(250)
+        page.evaluate("document.getElementById('panel').scrollTop = 0"); settle(50)
+        ui = page.evaluate(READ)
+        a_ = page.evaluate(AXIS)
+        n_ = page.evaluate(NOTELAY)
+        want_basis = "area" if basis_btn == "面積" else "pop"
+        ok(f"{tag} {basis_btn}・{age_key}：図の下の注記が仕様どおり、縦軸の名前は図の左上に横書き（重ならない）、図の文字どうしが重ならない",
+           ui["note"] == expected_note(want_basis, age_key) and a_["text"] == expected_axis_title(want_basis, age_key) and a_["transform"] is None and a_["inSvg"] and a_["aboveArea"] and not a_["hits"] and n_["fs"] >= 14 and not page.evaluate(CHART)["overlaps"],
+           (ui["note"], a_, n_))
+        rows.append(page.evaluate(STABLE))
+    base = rows[0]
+    diffs = [{k: round(v[k] - base[k], 2) for k in base if base[k] is not None and v[k] is not None and abs(v[k] - base[k]) > 0.5} for v in rows[1:]]
+    ok(f"{tag} 基準と年代を切り替えても、絞り込みの見出しの上端（{base['filterTop']:.0f}）・図の大きさ・注記と文の位置が変わらない（{len(rows)} 状態）", not any(diffs), diffs)
+    page.click("#compare-age button[data-age='all']"); settle(300)
     page.click("#subj-presets button:has-text('有明一丁目')")
     page.click("#subj-minute-btns button:has-text('5分')"); settle(1100)
     shot("4-ariake-5")

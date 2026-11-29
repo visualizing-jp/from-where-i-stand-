@@ -9,6 +9,9 @@ notes/data-contract.md の定義だけから書き起こしてある。walk.js �
   出発点 O から施設 F までの歩く距離
      = min over (a ∈ Oの候補, b ∈ Fの候補) [ 直線(O,a) + 道沿い(a,b) + 直線(b,F) ]
 
+年代別（8〜11）: weightsFor の定義（その町丁目の値 ÷ その町丁目の ok=1 の点の数、ok=1 の点がない町丁目は全点に均等、
+  格子点のない町丁目の値は配られない）から weights_for を書き、age の4年代・pop・大区分「子育て」だけの数え直しを出す。
+
 使い方: python3 -I scripts/verify/verify_py.py [--out scripts/verify/out/py.json]
 """
 import argparse
@@ -40,6 +43,9 @@ ORIGIN_BLOCKS = ['亀戸二丁目', '大島六丁目', '北砂五丁目', '東�
                  '南砂二丁目', '豊洲五丁目', '東雲一丁目', '有明一丁目']
 POINT_LON, POINT_LAT = 139.81088, 35.66534
 POINT_NAME = '経度139.81088・緯度35.66534'
+AGE_KEYS = ['u15', 'a15_64', 'a65', 'a75']
+AGE_TOTALS = {'u15': 66472, 'a15_64': 341695, 'a65': 109993, 'a75': 54654}   # データ契約の「町丁目の合計」
+CHILDCARE_CAT = '子育て'
 
 
 def dist_m(lon1, lat1, lon2, lat2):
@@ -208,6 +214,54 @@ def build_grid(blocks, nlon, nlat):
     return dict(lon=glon, lat=glat, block=block, gweight=gweight, weight=weight, ok=ok), cand, edge, meta
 
 
+def weights_for(block, ok, values):
+    """町丁目ごとの値 values（長さ＝町丁目数）を格子点の重みに配る。データ契約の weightsFor の定義から書き起こした。
+      その町丁目の値 ÷ その町丁目の ok=1 の格子点の数（ok=0 の点は 0）。
+      ok=1 の点が1つもない町丁目は、その町丁目の全格子点に均等に配る。格子点が1つもない町丁目の値は配られない。"""
+    nb = len(values)
+    n_all = [0] * nb
+    n_ok = [0] * nb
+    for b, o in zip(block, ok):
+        n_all[b] += 1
+        n_ok[b] += 1 if o else 0
+    w = []
+    for b, o in zip(block, ok):
+        if n_ok[b] > 0:
+            w.append(values[b] / n_ok[b] if o else 0.0)
+        else:
+            w.append(values[b] / n_all[b])
+    return w
+
+
+def share_below_equal(counts, weights, value):
+    """weights の合計に対する、counts < value と counts == value の割合（0〜1）。"""
+    c = np.asarray(counts)
+    w = np.asarray(weights, dtype=float)
+    tot = float(w.sum())
+    return dict(below=float(w[c < value].sum() / tot), equal=float(w[c == value].sum() / tot))
+
+
+def synthetic_ok(block, ok):
+    """合成テスト用に ok を書き換える（ok=1 の点が1つもない町丁目の分岐を通すため）。
+    格子点が3つ以上ある町丁目のうち、番号の小さい2つを選び、1つ目は全点を ok=0、2つ目は最初の1点だけ ok=1 にする。"""
+    cnt = {}
+    for b in block:
+        cnt[b] = cnt.get(b, 0) + 1
+    big = sorted(b for b, c in cnt.items() if c >= 3)
+    ba, bb = big[0], big[1]
+    seen_b = False
+    new = []
+    for b, o in zip(block, ok):
+        if b == ba:
+            new.append(0)
+        elif b == bb:
+            new.append(0 if seen_b else 1)
+            seen_b = True
+        else:
+            new.append(o)
+    return new, ba, bb
+
+
 def grid_walk(grid_cand, F, mat):
     """各格子点から GRID_MAX_M + 2 m 以内で届く施設 [[施設番号, 歩く距離]]。
     定義の式のとおり、候補の組 (a, b) ごとに [直線 + 道沿い + 直線] を出して施設ごとに最小を取る。
@@ -313,13 +367,45 @@ def main():
                 p_below=float(wp[c < v].sum() / wp.sum()), p_equal=float(wp[c == v].sum() / wp.sum()),
                 a_below=float(wa[c < v].sum() / wa.sum()), a_equal=float(wa[c == v].sum() / wa.sum()))
 
+    # ---- 8: 年代ごとの格子点の重み（weightsFor の定義から書き起こし） -----------------------
+    block_age = {k: [f['properties']['age'][k] for f in feats] for k in AGE_KEYS}
+    block_pop = [f['properties']['pop'] for f in feats]
+    age_w = {k: weights_for(grid['block'], grid['ok'], block_age[k]) for k in AGE_KEYS}
+    age_w_sum = {k: float(np.sum(age_w[k])) for k in AGE_KEYS}
+    age_block_sum = {k: sum(block_age[k]) for k in AGE_KEYS}          # 全町丁目の合計（契約の表と照らす）
+    # ---- 11: pop を渡した結果（gridReach.weight に一致するはず） ---------------------------
+    pop_w = weights_for(grid['block'], grid['ok'], block_pop)
+    # ---- 8 補足: ok=1 の点が1つもない町丁目の分岐（実データでは0件のため、ok を書き換えて通す） ----
+    syn_ok, syn_ba, syn_bb = synthetic_ok(grid['block'], grid['ok'])
+    synthetic = dict(blocks=[syn_ba, syn_bb], ok=syn_ok,
+                     weights={k: weights_for(grid['block'], syn_ok, block_age[k]) for k in ['u15', 'a75']},
+                     pop=weights_for(grid['block'], syn_ok, block_pop))
+
+    # ---- 9, 10: 年代別の割合（全施設）と、大区分「子育て」だけの数え直し ---------------------
+    fac_cat = {f['id']: f['cat'] for f in facs}
+    cc_ids = {i for i, c in fac_cat.items() if c == CHILDCARE_CAT}
+    cc_counts = {str(m): [sum(1 for fid, d in lst if d <= m * SPEED and fid in cc_ids) for lst in gridfac_ext] for m in MINUTES}
+    w_by = {'all': wp, **{k: np.array(age_w[k]) for k in AGE_KEYS}}
+    share_age, share_cc = {}, {}
+    for o in origins:
+        share_age[o['name']], share_cc[o['name']] = {}, {}
+        for m in MINUTES:
+            v = len(o['walk'][str(m)])
+            c = counts[str(m)]
+            share_age[o['name']][str(m)] = dict(value=v, **{k: share_below_equal(c, w_by[k], v) for k in AGE_KEYS})
+            vc = sum(1 for fid in o['walk'][str(m)] if fid in cc_ids)
+            cm = cc_counts[str(m)]
+            share_cc[o['name']][str(m)] = dict(value=vc, **{k: share_below_equal(cm, w_by[k], vc) for k in ['all'] + AGE_KEYS})
+
     out = dict(
         impl='py', constants=dict(M_PER_DEG_LON=M_PER_DEG_LON, M_PER_DEG_LAT=M_PER_DEG_LAT, SPEED=SPEED),
         fac=fac_cand, origins=origins, walk_ext=walk_ext, circle_ext=circle_ext,
         grid=dict(n=n, lon=grid['lon'], lat=grid['lat'], block=grid['block'], ok=grid['ok'],
                   weight=grid['weight'], gweight=grid['gweight'], weight_sum=gw_sum,
                   cand_count=[len(c) for c in gcand], edge=gedge, meta=gmeta),
-        grid_counts=counts, grid_fac=[[[f, round(d, 4)] for f, d in lst] for lst in gridfac_ext], share=share)
+        grid_counts=counts, grid_fac=[[[f, round(d, 4)] for f, d in lst] for lst in gridfac_ext], share=share,
+        age=dict(weights=age_w, weight_sum=age_w_sum, block_sum=age_block_sum, pop_weights=pop_w, pop_weight_sum=float(np.sum(pop_w)),
+                 synthetic=synthetic, share=share_age, childcare=dict(n_facilities=len(cc_ids), counts=cc_counts, share=share_cc)))
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
@@ -333,6 +419,8 @@ def main():
     for o in origins:
         print(o['name'], 'cands', len(o['nodes']), 'd0', None if o['d0'] is None else round(o['d0'], 2),
               'walk', [len(o['walk'][str(m)]) for m in MINUTES], 'circle', [len(o['circle'][str(m)]) for m in MINUTES])
+    print('age weight sums', {k: round(v, 6) for k, v in age_w_sum.items()}, 'block sums', age_block_sum,
+          'pop-weights sum', float(np.sum(pop_w)), 'childcare facilities', len(cc_ids))
     print('elapsed %.1fs' % (time.time() - t0))
 
 

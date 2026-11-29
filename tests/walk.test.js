@@ -1311,6 +1311,94 @@ test('gridReach.weight：block のない格子でも、ok を反映する', () =
   assert.deepEqual(Array.from(gr.weight), [3, 0]);
 });
 
+// ------------------------------------------------------------------ weightsFor
+
+/** 町丁目ごとの値を配る weightsFor の確認用に、block と点の数だけをもつ格子を作る。 */
+function blockOnlyGrid(blockOf) {
+  const n = blockOf.length;
+  return { lon: new Float64Array(n), lat: new Float64Array(n), block: Int32Array.from(blockOf), weight: new Float64Array(n) };
+}
+
+test('weightsFor：手計算の例（町丁目 3 つ：すべて ok、一部が ok = 0、ok = 1 の点がない）', () => {
+  // 点の並び：町丁目 0 と 1 と 2 を混ぜる
+  //   点  : 0 1 2 3 4 5 6 7 8 9 10 11
+  //   block: 0 1 2 1 0 1 2 0 1 0  2  1
+  //   ok  : 1 1 0 0 1 0 0 1 1 1  0  0
+  // 町丁目 0：点 0, 4, 7, 9 の 4 点すべて ok = 1 → 値 100 ÷ 4 = 25
+  // 町丁目 1：点 1, 3, 5, 8, 11 の 5 点のうち ok = 1 は点 1 と 8 の 2 点 → 値 90 ÷ 2 = 45（ok = 0 の点は 0）
+  // 町丁目 2：点 2, 6, 10 の 3 点とも ok = 0 → 値 30 を 3 点に均等に配る = 10
+  const blockOf = [0, 1, 2, 1, 0, 1, 2, 0, 1, 0, 2, 1];
+  const ok = Uint8Array.from([1, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0]);
+  const grid = blockOnlyGrid(blockOf);
+  const w = KotoWalk.weightsFor(grid, ok, [100, 90, 30]);
+  assert.ok(w instanceof Float64Array);
+  assert.deepEqual(Array.from(w), [25, 45, 10, 0, 25, 0, 10, 25, 45, 25, 10, 0]);
+  // 合計は値の合計（町丁目 1 つずつも）
+  assert.equal(Array.from(w).reduce((a, b) => a + b, 0), 220);
+
+  // 値が 0 の町丁目は 0。割り切れない値は 1 点あたり 値 ÷ 点の数
+  const w2 = KotoWalk.weightsFor(grid, ok, [0, 10, 1]);
+  assert.deepEqual(Array.from(w2), [0, 5, 1 / 3, 0, 0, 0, 1 / 3, 0, 5, 0, 1 / 3, 0]);
+
+  // 型付き配列の blockValues でも同じ
+  assert.deepEqual(Array.from(KotoWalk.weightsFor(grid, ok, Float64Array.from([100, 90, 30]))), Array.from(w));
+
+  // ok が全部 0 なら、全町丁目で均等に配る。全部 1 なら 値 ÷ 点の数
+  assert.deepEqual(Array.from(KotoWalk.weightsFor(grid, new Uint8Array(12), [100, 90, 30])), [25, 18, 10, 18, 25, 18, 10, 25, 18, 25, 10, 18]);
+  assert.deepEqual(Array.from(KotoWalk.weightsFor(grid, new Uint8Array(12).fill(1), [100, 90, 30])), [25, 18, 10, 18, 25, 18, 10, 25, 18, 25, 10, 18]);
+});
+
+test('weightsFor：格子点が 1 つもない町丁目の値は配られない（途中の町丁目も末尾も）', () => {
+  // 町丁目 1 と 3（末尾）には点がない
+  const grid = blockOnlyGrid([0, 0, 2]);
+  const ok = Uint8Array.from([1, 0, 1]);
+  const w = KotoWalk.weightsFor(grid, ok, [10, 999, 6, 888]);
+  assert.deepEqual(Array.from(w), [10, 0, 6]);
+  // 点が 0 個の格子でも動く
+  const empty = blockOnlyGrid([]);
+  assert.equal(KotoWalk.weightsFor(empty, new Uint8Array(0), [1, 2]).length, 0);
+  assert.equal(KotoWalk.weightsFor(empty, new Uint8Array(0), []).length, 0);
+});
+
+test('weightsFor：blockValues の長さが町丁目の数に合わないと例外', () => {
+  const grid = blockOnlyGrid([0, 1, 2, 2]);
+  const ok = Uint8Array.from([1, 1, 1, 0]);
+  assert.doesNotThrow(() => KotoWalk.weightsFor(grid, ok, [1, 2, 3]));
+  assert.throws(() => KotoWalk.weightsFor(grid, ok, [1, 2]), RangeError); // 1 つ足りない
+  assert.throws(() => KotoWalk.weightsFor(grid, ok, []), RangeError);
+  // ok の長さが格子点の数と違う
+  assert.throws(() => KotoWalk.weightsFor(grid, Uint8Array.from([1, 1, 1]), [1, 2, 3]), RangeError);
+  // 配列でない・格子に block がない
+  assert.throws(() => KotoWalk.weightsFor(grid, ok, null), TypeError);
+  assert.throws(() => KotoWalk.weightsFor(grid, ok, 3), TypeError);
+  assert.throws(() => KotoWalk.weightsFor({ lon: grid.lon, lat: grid.lat, weight: grid.weight }, ok, [1, 2, 3]), TypeError);
+  // 値が数でない・負・有限でない
+  for (const bad of [NaN, Infinity, -1, null, undefined, '5']) {
+    assert.throws(() => KotoWalk.weightsFor(grid, ok, [1, bad, 3]), TypeError, String(bad));
+  }
+});
+
+test('weightsFor：入力を書き換えない。結果は新しい配列', () => {
+  const grid = blockOnlyGrid([0, 1, 1, 2, 0]);
+  grid.weight = Float64Array.from([1, 2, 3, 4, 5]);
+  const ok = Uint8Array.from([1, 0, 1, 0, 1]);
+  const values = Object.freeze([100, 50, 30]); // 凍結した配列でも動く
+  const gridCopy = { lon: grid.lon.slice(), lat: grid.lat.slice(), block: grid.block.slice(), weight: grid.weight.slice() };
+  const okCopy = ok.slice();
+  const w = KotoWalk.weightsFor(grid, ok, values);
+  assert.deepEqual(grid, gridCopy);
+  assert.deepEqual(ok, okCopy);
+  assert.deepEqual(Array.from(values), [100, 50, 30]);
+  assert.notEqual(w, grid.weight);
+  w.fill(-1); // 結果を書き換えても入力に影響しない
+  assert.deepEqual(grid, gridCopy);
+  assert.deepEqual(Array.from(KotoWalk.weightsFor(grid, ok, values)), [50, 0, 50, 30, 50]); // 町丁目 2 は ok = 0 の 1 点だけ → 値をそのまま
+  // typed array の blockValues も書き換えない
+  const tv = Float64Array.from([100, 50, 30]);
+  KotoWalk.weightsFor(grid, ok, tv);
+  assert.deepEqual(Array.from(tv), [100, 50, 30]);
+});
+
 function handGridReach() {
   // 点 0：施設 0（300）, 1（700）／点 1：施設 1（500）／点 2：なし（ok = 0）／点 3：施設 0（100）, 1（900）, 2（1300）
   return {
@@ -1489,6 +1577,92 @@ test('実データ：gridReach.weight の合計は人口の合計。ok = 0 の�
   t.diagnostic(`実データ gridReach(上限 1200 m)：${gridMs.toFixed(0)} ms、格子点 ${np}、ok = 0 の点 ${ok0}、ok = 1 の点がない町丁目（人口 1 以上）${noOkBlocks}、weight 合計 ${wsum}`);
 });
 
+test('実データ：weightsFor に pop を渡すと gridReach.weight と全格子点で一致する', (t) => {
+  const { blocks, grid, gr } = realData();
+  const np = grid.lon.length;
+  const pops = blocks.features.map((f) => f.properties.pop);
+  const w = KotoWalk.weightsFor(grid, gr.ok, pops);
+  assert.equal(w.length, np);
+  let maxRel = 0;
+  let exact = 0;
+  for (let i = 0; i < np; i++) {
+    if (w[i] === gr.weight[i]) exact++;
+    const diff = Math.abs(w[i] - gr.weight[i]);
+    const rel = diff / Math.max(1e-300, Math.abs(gr.weight[i]));
+    if (diff > 0 && rel > maxRel) maxRel = rel;
+    // gridReach は町丁目の人口を grid.weight の和から求めるので、浮動小数点の丸め（相対 1e-12 程度）までは食い違いうる
+    assert.ok(diff <= 1e-9 * Math.max(1, Math.abs(gr.weight[i])), `格子点 ${i}：weightsFor ${w[i]}、gridReach.weight ${gr.weight[i]}`);
+  }
+  // ok = 0 の点は完全に 0 で一致
+  for (let i = 0; i < np; i++) if (gr.ok[i] === 0 && gr.weight[i] === 0) assert.equal(w[i], 0);
+  t.diagnostic(`格子点 ${np}、完全に同じ値 ${exact}、最大の相対差 ${maxRel}`);
+});
+
+test('実データ：weightsFor に町丁目ごとに異なる正の値を渡すと、合計が値の合計に一致し、ok = 0 の点の重みは 0', () => {
+  const { blocks, grid, gr } = realData();
+  const nb = blocks.features.length;
+  const np = grid.lon.length;
+  // 町丁目ごとに異なる正の数（人口とは無関係）
+  const values = [];
+  for (let b = 0; b < nb; b++) values.push(1 + ((b * 37) % 101) + b / 1000);
+  assert.equal(new Set(values).size, nb);
+  const valuesCopy = values.slice();
+  const w = KotoWalk.weightsFor(grid, gr.ok, values);
+  assert.deepEqual(values, valuesCopy, 'blockValues を書き換えない');
+
+  const okCnt = new Int32Array(nb);
+  const sumW = new Float64Array(nb);
+  const ptCnt = new Int32Array(nb);
+  for (let i = 0; i < np; i++) {
+    ptCnt[grid.block[i]]++;
+    if (gr.ok[i]) okCnt[grid.block[i]]++;
+    sumW[grid.block[i]] += w[i];
+  }
+  let total = 0;
+  for (let i = 0; i < np; i++) {
+    total += w[i];
+    const b = grid.block[i];
+    if (gr.ok[i]) assertClose(w[i], values[b] / okCnt[b], 1e-9, `点 ${i}`);
+    else if (okCnt[b] > 0) assert.equal(w[i], 0, `ok = 0 の点 ${i} の重みは 0`);
+    else assertClose(w[i], values[b] / ptCnt[b], 1e-9, `ok = 1 の点がない町丁目の点 ${i}`);
+  }
+  // 実データでは、すべての町丁目に格子点がある。合計は値の合計に一致し、町丁目ごとの合計も一致
+  assert.ok(ptCnt.every((c) => c > 0), 'すべての町丁目に格子点がある');
+  assertClose(total, values.reduce((a, b) => a + b, 0), 1e-6, '重みの合計');
+  for (let b = 0; b < nb; b++) {
+    assertClose(sumW[b], values[b], 1e-9, `町丁目 ${b}`);
+  }
+  // ok = 0 の点は、ok = 1 の点がある町丁目では 0
+  let ok0 = 0;
+  for (let i = 0; i < np; i++) if (gr.ok[i] === 0) ok0++;
+  assert.ok(ok0 > 0, 'ok = 0 の点がある');
+});
+
+test('実データ：weightsFor は blockValues の長さが町丁目の数と合わないと例外（短いほう）', () => {
+  const { blocks, grid, gr } = realData();
+  const nb = blocks.features.length;
+  assert.equal(Math.max(...grid.block) + 1, nb, '最後の町丁目にも格子点がある');
+  const ones = (n) => new Array(n).fill(1);
+  assert.doesNotThrow(() => KotoWalk.weightsFor(grid, gr.ok, ones(nb)));
+  assert.throws(() => KotoWalk.weightsFor(grid, gr.ok, ones(nb - 1)), RangeError);
+  assert.throws(() => KotoWalk.weightsFor(grid, gr.ok, ones(Math.floor(nb / 2))), RangeError);
+  assert.throws(() => KotoWalk.weightsFor(grid, gr.ok, []), RangeError);
+  // ok の長さが違う
+  assert.throws(() => KotoWalk.weightsFor(grid, gr.ok.subarray(1), ones(nb)), RangeError);
+});
+
+test('実データ：weightsFor は入力を書き換えない（grid、ok、gridReach、blockValues）', () => {
+  const { blocks, grid, gr } = realData();
+  const pops = deepFreeze(blocks.features.map((f) => f.properties.pop));
+  const gridCopy = { lon: grid.lon.slice(), lat: grid.lat.slice(), block: grid.block.slice(), weight: grid.weight.slice() };
+  const grCopy = { maxM: gr.maxM, start: gr.start.slice(), fac: gr.fac.slice(), m: gr.m.slice(), ok: gr.ok.slice(), weight: gr.weight.slice() };
+  KotoWalk.weightsFor(grid, gr.ok, pops);
+  KotoWalk.weightsFor(grid, gr.ok, pops);
+  assert.deepEqual(grid, gridCopy);
+  assert.deepEqual(gr, grCopy);
+  assert.deepEqual(Array.from(pops), blocks.features.map((f) => f.properties.pop));
+});
+
 test('実データ：5 町丁目の届く施設数（記録用の値）と、問題の地点（経度 139.81088・緯度 35.66534）', (t) => {
   const { blocks, facilities, graph, snap, gr } = realData();
   const mask = new Uint8Array(facilities.length).fill(1);
@@ -1537,7 +1711,7 @@ test('ブラウザ形式：module のない環境で <script> として読むと
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox);
   assert.equal(typeof sandbox.KotoWalk, 'object');
-  for (const name of ['distM', 'createGraph', 'snapFacilities', 'facilityMetersFromDist', 'buildGrid', 'gridReach', 'countReach', 'shareBelow']) {
+  for (const name of ['distM', 'createGraph', 'snapFacilities', 'facilityMetersFromDist', 'buildGrid', 'gridReach', 'weightsFor', 'countReach', 'shareBelow']) {
     assert.equal(typeof sandbox.KotoWalk[name], 'function', name);
   }
   assert.equal(sandbox.KotoWalk.SPEED_M_PER_MIN, 80);
