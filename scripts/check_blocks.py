@@ -25,6 +25,13 @@ Python 側で、町丁目ごとの n・最小・中央値・最大、順位（�
   - 一覧の上の注記：1280×720（1600×900 でも）で3行以内、一覧が6行以上見える
   - 絞り込みの件数（区全体）、読み方の添え書き、並びのボタン
   - KotoApp.blockStats() の返す配列が、Python 側の計算と一致すること（実装の返す値を、独立の計算と突き合わせる）
+  - チャート（地図と切り替える。notes/ui-spec.md の「チャート（地図と切り替える）」。check_chart）：切り替えのボタン（#blocks-mode-map・#blocks-mode-chart、見出し「表示」、徒歩の分数の後ろ、aria-pressed）、
+    図（svg#blocks-chart、role="img"、aria-label）が地図の場所に出て、地図・拡大のボタン・「地名」・周辺の区名は出ないこと、並び（人が住む町丁目は一覧と同じ順、そのあとに間を空けて人口 0。計算できない町丁目は描かない）、
+    縦の位置（縦軸の目盛りから求めた縮尺で、中央値・最小・最大の y が一致。上端が「最大」の最大値）、点の色の段階（凡例の色と一致、1段目は白に近い塗りに濃い緑の縁取り、人口 0 は点も線も灰色）、
+    印の太さ（線 1.5px 以上、点の直径は幅に合わせて 4.5px 以上、1600px 幅では 6px 以上。隣の印と重ならない）、軸（目盛り 15px 以上、図の左上に軸の名前、横軸の下に並びの向きと「人口 0」。文字 14px 以上、切れない）、
+    名前を書く町丁目（いちばん多い・人が住む町丁目のうちいちばん少ない・地点の町丁目「いまの地点：東雲一丁目」）が、印・ほかの名前・軸の文字と重ならず、印の上にあり、ずれたときは引き出し線で結ばれること、
+    地点の町丁目の青い縦の帯、凡例が図の下に横に並ぶこと、印のカーソル（列の図の高さいっぱい）でツールチップ・印と一覧の行の強調、一覧の行のホバーで印の強調と名前、印のクリックで主観視点、
+    俯瞰・主観に移ると地図に戻り町丁目の比較に戻るとチャート、画面の大きさを変えると描き直し、大区分なし・計算中の案内、KotoApp.blockChart()
 条件：分数 5・10・15 × 絞り込み（全大区分／「子育て」だけ／大区分なし）× 並び（多い順・少ない順）、画面 1600×900・1280×720・390×844。
 そのほか：キーボード（1 2 3、3 は町丁目の比較の中でもう一度押すと戻る。行の Enter）、行・地図の町丁目のクリックで主観視点へ移ること、ホバーの強調とツールチップ、
 主観視点で東雲一丁目を選んでから入ると「いまの地点」の行が見える位置にあること、文字の大きさ、コンソールにエラーが出ないこと、
@@ -1593,6 +1600,633 @@ def check_entry(p, w, h, tag):
     b.close()
 
 
+# ---------------------------------------------------------------- チャート（地図と切り替える）
+# notes/ui-spec.md「町丁目の比較」の「チャート（地図と切り替える）」の各文を、独立の計算（compute_stats / derive、凡例の色、縦軸の目盛りから求めた縮尺）と画面の寸法で確認する。
+
+CHART_TITLE = "届く施設数（点＝町内の中央値、線＝最小〜最大）"
+DIR_TEXT = {"desc": "← 多い　　少ない →", "asc": "← 少ない　　多い →"}
+NOPOP_TEXT = "人口 0"
+HERE_PREFIX = "いまの地点："
+HERE_NAME = "東雲一丁目"
+DISPLAY_HEAD = "表示"
+
+CHARTJS = """() => {
+  const q = (s) => document.querySelector(s), qa = (s) => [...document.querySelectorAll(s)];
+  const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim();
+  const vis = (e) => {
+    if (!e) return false;
+    for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
+      if (x.hidden) return false;
+      const cs = getComputedStyle(x);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    }
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const R = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }; };
+  const cs = (e) => getComputedStyle(e);
+  const svg = q('#blocks-chart');
+  const msgEl = q('#blocks-chart-msg');
+  const lg = q('#blocks-legend');
+  const bar = q('#subj-bar');
+  const mb = (id) => { const b = q('#' + id); return b ? { text: norm(b.textContent), pressed: b.getAttribute('aria-pressed'), fs: parseFloat(cs(b).fontSize), vis: vis(b), rect: R(b) } : null; };
+  const minBtns = qa('#subj-minute-btns button');
+  const mapBtn = q('#blocks-mode-map'), chartBtn = q('#blocks-mode-chart'), headEl = q('#blocks-display .bar-label');
+  const lastMinute = minBtns.length ? minBtns[minBtns.length - 1] : null;
+  const out = {
+    view: KotoApp.state.view, display: KotoApp.state.blockDisplay, bodyView: document.body.dataset.view,
+    hasSvg: !!svg, api: KotoApp.blockChart(), msg: vis(msgEl) ? norm(msgEl.textContent) : null,
+    mapSvgVisible: vis(q('#map-svg')), zoomVisible: qa('.zoom-ctl button').some(vis), labelsBtnVisible: vis(q('#labels-toggle')), neighborVisible: qa('.neighbor-label').some(vis),
+    mapRect: R(q('#map')), sourceRect: R(q('#source')), barRect: bar && vis(bar) ? R(bar) : null,
+    btnMap: mb('blocks-mode-map'), btnChart: mb('blocks-mode-chart'), displayHead: headEl ? norm(headEl.textContent) : null, displayHeadVis: vis(headEl),
+    afterMinutes: !!(lastMinute && mapBtn && (lastMinute.compareDocumentPosition(mapBtn) & Node.DOCUMENT_POSITION_FOLLOWING) && (mapBtn.compareDocumentPosition(chartBtn) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    displayInBar: !!(mapBtn && mapBtn.closest('#subj-bar')),
+    legendVisible: vis(lg), legendInMap: lg ? !!lg.closest('#map') : null, legendRect: lg && vis(lg) ? R(lg) : null,
+    legendItems: lg ? [...lg.querySelectorAll('li')].map((li) => ({ text: norm(li.textContent), rect: R(li) })) : [],
+    legendCls: lg ? lg.className : null,
+    ulScroll: q('#blocks-ul') ? q('#blocks-ul').scrollTop : null,
+    listOrder: qa('#blocks-ul > li').filter(vis).map((li) => li.querySelector('button.block-row') ? li.querySelector('button.block-row').dataset.key : null).filter((k) => k),
+    hoverRowKey: (q('#blocks-ul .block-row.is-hover') || { dataset: {} }).dataset.key || null,
+    tooltip: vis(q('#tooltip')) ? q('#tooltip').innerText : null, tooltipFs: parseFloat(cs(q('#tooltip')).fontSize),
+    docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth
+  };
+  if (!svg) return out;
+  const sr = R(svg);
+  const vb = svg.getAttribute('viewBox').split(' ').map(Number);
+  out.svgRect = sr; out.vb = vb; out.role = svg.getAttribute('role'); out.aria = svg.getAttribute('aria-label');
+  const mk = (e) => e ? { text: e.textContent, rect: R(e), fs: parseFloat(cs(e).fontSize) } : null;
+  out.cols = qa('#blocks-chart .bc-col').map((g) => {
+    const line = g.querySelector('.bc-range'), dot = g.querySelector('.bc-dot'), hit = g.querySelector('.bc-hit');
+    const lcs = cs(line), dcs = cs(dot);
+    return { key: g.dataset.key, cls: g.getAttribute('class'), hover: g.classList.contains('is-hover'), x: sr.l + +line.getAttribute('x1'), y1: sr.t + +line.getAttribute('y1'), y2: sr.t + +line.getAttribute('y2'),
+             lw: parseFloat(lcs.strokeWidth), lstroke: lcs.stroke, dot: R(dot), dotCls: dot.getAttribute('class'), dfill: dcs.fill, dstroke: dcs.stroke, dsw: parseFloat(dcs.strokeWidth), r: +dot.getAttribute('r'),
+             dcy: sr.t + +dot.getAttribute('cy'), hit: R(hit) };
+  });
+  out.ticks = qa('#blocks-chart .bc-tick').map(mk);
+  out.title = mk(q('#blocks-chart .bc-axis-title')); out.dir = mk(q('#blocks-chart .bc-dir')); out.nopopText = mk(q('#blocks-chart .bc-nopop-text'));
+  out.nopopBg = q('#blocks-chart .bc-nopop-bg') ? R(q('#blocks-chart .bc-nopop-bg')) : null;
+  out.bracket = q('#blocks-chart .bc-bracket') ? R(q('#blocks-chart .bc-bracket')) : null;
+  out.baselineY = q('#blocks-chart .bc-baseline') ? sr.t + +q('#blocks-chart .bc-baseline').getAttribute('y1') : null;
+  const lab = (g) => ({ key: g.dataset.key, cls: g.getAttribute('class'), text: norm(g.textContent), rect: R(g.querySelector('text')), fs: parseFloat(cs(g.querySelector('text')).fontSize),
+                        leader: g.querySelector('.bc-leader') ? { x1: sr.l + +g.querySelector('.bc-leader').getAttribute('x1'), y1: sr.t + +g.querySelector('.bc-leader').getAttribute('y1'), x2: sr.l + +g.querySelector('.bc-leader').getAttribute('x2'), y2: sr.t + +g.querySelector('.bc-leader').getAttribute('y2') } : null });
+  out.labels = qa('#blocks-chart .bc-labels .bc-label').map(lab);
+  out.hoverLabels = qa('#blocks-chart .bc-hover-layer .bc-label').map(lab);
+  const here = q('#blocks-chart .bc-here');
+  out.here = here ? { key: here.dataset.key, rect: R(here), fill: cs(here).fill } : null;
+  const hl = q('#blocks-chart .bc-hl');
+  out.hl = hl && hl.getAttribute('display') !== 'none' ? R(hl) : null;
+  out.allTexts = qa('#blocks-chart text').map(mk);
+  return out;
+}"""
+
+
+def rects_hit(a, b, pad=0.0):
+    return a["l"] < b["r"] + pad and b["l"] < a["r"] + pad and a["t"] < b["b"] + pad and b["t"] < a["b"] + pad
+
+
+def seg_hits_rect(sg, r):
+    """線分 sg = (x1, y1, x2, y2) が矩形 r（l, t, r, b）と交わるか（Liang-Barsky）"""
+    x1, y1, x2, y2 = sg
+    dx, dy = x2 - x1, y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p_, q_ in ((-dx, x1 - r["l"]), (dx, r["r"] - x1), (-dy, y1 - r["t"]), (dy, r["b"] - y1)):
+        if p_ == 0:
+            if q_ < 0:
+                return False
+            continue
+        t = q_ / p_
+        if p_ < 0:
+            if t > t1:
+                return False
+            t0 = max(t0, t)
+        else:
+            if t < t0:
+                return False
+            t1 = min(t1, t)
+    return True
+
+
+def leader_ok(l, own, marks, texts, all_marks_by_key):
+    """名前 l の引き出し線：列の印の上端につながり、名前の下の縁から出て、ほかの文字を横切らない（真下に引く線は、ほかの列の印も横切らない）。
+    名前が列の真上にある（列の位置が名前の横幅の中で、名前の下の縁が印の上端から 12px 以内）なら、線がなくてもよい"""
+    lr = l["rect"]
+    top = min(m["t"] for m in marks)
+    direct = lr["l"] <= own["x"] <= lr["r"] and lr["b"] >= top - 12
+    ld = l["leader"]
+    bad = []
+    if ld is None:
+        if not direct:
+            bad.append("ずれているのに線で結ばれていない")
+        return bad
+    if abs(ld["x2"] - own["x"]) > 0.6 or abs(ld["y2"] - (top - 1)) > 8:
+        bad.append("線が列の印の上端につながっていない")
+    if not (lr["l"] - 1 <= ld["x1"] <= lr["r"] + 1 and abs(ld["y1"] - lr["b"]) <= 8):
+        bad.append("線が名前の下の縁から出ていない")
+    sg = (ld["x1"], ld["y1"], ld["x2"], ld["y2"])
+    if any(seg_hits_rect(sg, t["rect"]) for t in texts if t["text"] != l["text"]):
+        bad.append("線がほかの文字を横切る")
+    if abs(ld["x1"] - ld["x2"]) < 0.01:
+        if any(seg_hits_rect(sg, m) for k, ms in all_marks_by_key.items() if k != l["key"] for m in ms):
+            bad.append("真下に引く線がほかの列の印を横切る")
+    return bad
+
+
+def chart_expect(stats, d, sort, here_i):
+    """チャートの期待値：並び（人が住む町丁目は一覧と同じ順、そのあとに人口 0 の町丁目を blocks.geojson の順。計算できない町丁目は描かない）、
+    名前を書く町丁目（いちばん多い・人が住む町丁目のうちいちばん少ない：同じ値のときは並びの端のもの、地点の町丁目）、縦軸の上端"""
+    nl = len(d["valid"])
+    living = (d["desc"] if sort == "desc" else d["asc"])[:nl]
+    nopop = [i for i in d["nopop"] if stats[i]["n"] > 0]
+    order = living + nopop
+    out = {"living": living, "nopop": nopop, "order": order, "yMax": d["axisMax"], "labeled": [], "most": None, "least": None}
+    if living:
+        med = {i: stats[i]["median"] for i in living}
+        mx, mn = max(med.values()), min(med.values())
+        t_mx = [i for i in living if med[i] == mx]
+        t_mn = [i for i in living if med[i] == mn]
+        # 並びの端のもの：多い順なら、多いほうの端は添字の小さいもの、少ないほうの端は添字の大きいもの。少ない順はその逆
+        out["most"] = min(t_mx) if sort == "desc" else max(t_mx)
+        out["least"] = max(t_mn) if sort == "desc" else min(t_mn)
+    want = {i for i in (out["most"], out["least"], here_i) if i is not None and i in order}
+    out["labeled"] = [i for i in order if i in want]
+    return out
+
+
+def mark_rects(col):
+    """列の印（線と点）の画面上の矩形"""
+    lw = col["lw"]
+    return [
+        {"l": col["x"] - lw / 2, "r": col["x"] + lw / 2, "t": min(col["y1"], col["y2"]), "b": max(col["y1"], col["y2"])},
+        {"l": col["dot"]["l"], "r": col["dot"]["r"], "t": col["dot"]["t"], "b": col["dot"]["b"]},
+    ]
+
+
+def dot_diam(col):
+    """白い縁取り（または1段目の濃い緑の縁取り）を含む点の直径"""
+    return 2 * col["r"] + col["dsw"]
+
+
+def close(a, b, tol):
+    return a is not None and b is not None and abs(a - b) <= tol
+
+
+def check_chart_state(c, label, minutes, cat_key, sort, here_i, shot=None):
+    """分数・絞り込み・並び・地点を決めた状態で、チャートを独立の計算と画面の寸法に照らして確認する"""
+    page, tag = c.page, c.tag
+    ch = page.evaluate(CHARTJS)
+    r, stats, d = c.ref()
+    s = c.read()
+    want_cats = CATS_SPEC[cat_key]
+    mobile = page.viewport_size["width"] < 800
+    if cat_key == "none":
+        ok(f"{tag} チャート {label}：大区分が1つもないときは、図の代わりに「{NO_CAT_MSG}」を出す（図 svg#blocks-chart はなく、KotoApp.blockChart() は null）",
+           not ch["hasSvg"] and ch["msg"] == NO_CAT_MSG and ch["api"] is None, (ch["hasSvg"], ch["msg"], ch["api"]))
+        ok(f"{tag} チャート {label}：地図は出さず（#map-svg・拡大のボタン・「地名」・周辺の区名）、凡例も出さない", not ch["mapSvgVisible"] and not ch["zoomVisible"] and not ch["labelsBtnVisible"] and not ch["neighborVisible"] and not ch["legendVisible"],
+           (ch["mapSvgVisible"], ch["zoomVisible"], ch["labelsBtnVisible"], ch["neighborVisible"], ch["legendVisible"]))
+        ok(f"{tag} チャート {label}：切り替え（地図・チャート）は残り、チャートが押された状態", ch["btnChart"]["pressed"] == "true" and ch["btnMap"]["pressed"] == "false" and ch["btnChart"]["vis"], (ch["btnMap"], ch["btnChart"]))
+        return ch
+    ok(f"{tag} チャート {label}：状態が条件どおり（視点 {ch['view']}、表示 {ch['display']}、分数 {r['minutes']}、並び {r['sort']}）", ch["view"] == "blocks" and ch["display"] == "chart" and r["minutes"] == minutes and r["sort"] == sort, (ch["view"], ch["display"], r["minutes"], r["sort"]))
+    if not ch["hasSvg"]:
+        ok(f"{tag} チャート {label}：図（svg#blocks-chart）が出ている", False, ch["msg"])
+        return ch
+    ex = chart_expect(stats, d, sort, here_i)
+    keys_exp = [BLOCKS[i]["key"] for i in ex["order"]]
+    cols = ch["cols"]
+    sr = ch["svgRect"]
+    mr = ch["mapRect"]
+
+    # ---- 場所・要素
+    ok(f"{tag} チャート {label}：図は地図の場所（#map）いっぱいに出て、viewBox は画面上の大きさと同じ（1 単位 = 1px。図 {sr['w']:.0f}×{sr['h']:.0f}、地図 {mr['r'] - mr['l']:.0f}×{mr['b'] - mr['t']:.0f}）",
+       close(sr["l"], mr["l"], 1) and close(sr["t"], mr["t"], 1) and close(sr["w"], mr["r"] - mr["l"], 1.5) and close(sr["h"], mr["b"] - mr["t"], 1.5) and abs(ch["vb"][2] - sr["w"]) <= 1.5 and abs(ch["vb"][3] - sr["h"]) <= 1.5, (sr, mr, ch["vb"]))
+    ok(f"{tag} チャート {label}：role=\"img\" と、図の説明の aria-label（{len(ch['aria'] or '')} 文字）がある", ch["role"] == "img" and len(ch["aria"] or "") >= 30, ch["aria"])
+    ok(f"{tag} チャート {label}：地図（#map-svg）、地図の拡大・移動のボタン、「地名」ボタン、周辺の区名は出ない。案内（図の代わりの文）も出ない", not ch["mapSvgVisible"] and not ch["zoomVisible"] and not ch["labelsBtnVisible"] and not ch["neighborVisible"] and ch["msg"] is None,
+       (ch["mapSvgVisible"], ch["zoomVisible"], ch["labelsBtnVisible"], ch["neighborVisible"], ch["msg"]))
+    ok(f"{tag} チャート {label}：KotoApp.blockChart() の order が、独立の計算の並び（人が住む {len(ex['living'])} 町丁目は{SORT_LABELS[sort]}、そのあとに人口 0 の {len(ex['nopop'])} 町丁目、計 {len(ex['order'])}）と一致し、画面の列（g.bc-col の data-key）の並びとも一致",
+       ch["api"] is not None and ch["api"]["order"] == keys_exp and [x["key"] for x in cols] == keys_exp, (len(keys_exp), None if ch["api"] is None else ch["api"]["order"][:3], [x["key"] for x in cols][:3]))
+    ok(f"{tag} チャート {label}：一覧の行の並び（人が住む町丁目、人口 0 の町丁目の順。計算できない町丁目を除く）と図の並びが同じ", [k for k in ch["listOrder"] if k in set(keys_exp)] == keys_exp, (ch["listOrder"][:3], keys_exp[:3]))
+    ok(f"{tag} チャート {label}：KotoApp.blockChart() の yMax が、全町丁目の「最大」の最大値（{ex['yMax']}）", ch["api"] is not None and ch["api"]["yMax"] == ex["yMax"], (ch["api"] or {}).get("yMax"))
+    labeled_keys = [BLOCKS[i]["key"] for i in ex["labeled"]]
+    ok(f"{tag} チャート {label}：名前を書く町丁目（blockChart().labeled）は、いちばん多い {BLOCKS[ex['most']]['name']}、人が住む町丁目のうちいちばん少ない {BLOCKS[ex['least']]['name']}" + (f"、地点の町丁目 {HERE_NAME}" if here_i is not None else "") + "だけ（並びの端のもの）",
+       ch["api"] is not None and ch["api"]["labeled"] == labeled_keys, (ch["api"] or {}).get("labeled"))
+
+    # ---- 縦軸：目盛りから縮尺を求め、中央値・最小・最大の位置と、上端（最大の最大値）を確かめる
+    ticks = ch["ticks"]
+    tv = [int(t["text"]) for t in ticks]
+    tyc = [(t["rect"]["t"] + t["rect"]["b"]) / 2 for t in ticks]
+    y0 = ch["baselineY"]
+    slope = None
+    lin_ok = False
+    if len(ticks) >= 3 and 0 in tv:
+        k0 = tv.index(0)
+        pairs = [(v, tyc[i]) for i, v in enumerate(tv) if v != 0]
+        slope = (tyc[k0] - pairs[-1][1]) / pairs[-1][0]            # 1 施設あたりの px
+        lin_ok = all(abs((tyc[k0] - yy) - slope * v) <= 1.5 for v, yy in pairs) and close(tyc[k0], y0, 2.5)
+    ok(f"{tag} チャート {label}：縦軸に目盛り（{tv}）。0 から始まり、等間隔（直線）で、横軸の線の位置が 0 の目盛り", len(ticks) >= 3 and tv == sorted(tv) and tv[0] == 0 and lin_ok, (tv, tyc, y0))
+    ok(f"{tag} チャート {label}：目盛りの数値は 15px 以上（{min(t['fs'] for t in ticks)}）、目盛りどうしが重ならず、図の外に出ない（左端 {min(t['rect']['l'] for t in ticks) - sr['l']:.1f}px）",
+       min(t["fs"] for t in ticks) >= 15 and all(not rects_hit(ticks[i]["rect"], ticks[i + 1]["rect"]) for i in range(len(ticks) - 1)) and all(t["rect"]["l"] >= sr["l"] and t["rect"]["r"] <= sr["r"] and t["rect"]["t"] >= sr["t"] and t["rect"]["b"] <= sr["b"] for t in ticks), [t["fs"] for t in ticks])
+    if slope:
+        bad = []
+        for i, col in zip(ex["order"], cols):
+            st = stats[i]
+            for name, got, v in (("中央値", col["dcy"], st["median"]), ("最大", col["y1"], st["max"]), ("最小", col["y2"], st["min"])):
+                if abs((y0 - got) - slope * v) > 1.0:
+                    bad.append((BLOCKS[i]["name"], name, round(y0 - got, 2), round(slope * v, 2)))
+        ok(f"{tag} チャート {label}：{len(cols)} 列すべての、中央値の点・最大（線の上端）・最小（線の下端）の縦の位置が、独立の計算の値と一致（縮尺 {slope:.3f}px/施設、誤差 1px 以内）", not bad, bad[:4])
+        tops = {round(col["hit"]["t"], 1) for col in cols}
+        ok(f"{tag} チャート {label}：縦軸の上端が、全町丁目の「最大」の最大値 {ex['yMax']}（図の上端 {fnum(slope and (y0 - min(tops)) / slope)}）", len(tops) == 1 and abs((y0 - min(tops)) / slope - ex["yMax"]) <= 0.7, (tops, (y0 - min(tops)) / slope))
+        ok(f"{tag} チャート {label}：印の列の反応する範囲（.bc-hit）は、図の高さいっぱい（上端から横軸まで {cols[0]['hit']['h']:.0f}px）",
+           all(abs(col["hit"]["b"] - y0) <= 1.0 and abs((col["hit"]["b"] - col["hit"]["t"]) - slope * ex["yMax"]) <= 1.0 for col in cols), (cols[0]["hit"], y0))
+
+    # ---- 横の並び：列の間隔（人が住む町丁目、人口 0）、間を空ける
+    nl = len(ex["living"])
+    xs = [col["x"] for col in cols]
+    pitch = (xs[nl - 1] - xs[0]) / (nl - 1) if nl > 1 else 0
+    gap = (xs[nl] - xs[nl - 1]) if len(xs) > nl else None
+    sp_living = [xs[k + 1] - xs[k] for k in range(nl - 1)]
+    sp_nopop = [xs[k + 1] - xs[k] for k in range(nl, len(xs) - 1)]
+    ok(f"{tag} チャート {label}：列は左から右へ等間隔（間隔 {pitch:.2f}px）に並び、人が住む町丁目のあとに、間（{(gap or 0) - pitch:.1f}px 余分）を空けて人口 0 の町丁目が並ぶ",
+       all(abs(v - pitch) < 0.05 for v in sp_living) and all(abs(v - pitch) < 0.05 for v in sp_nopop) and gap is not None and gap >= pitch + 10 and xs == sorted(xs), (pitch, gap, sp_nopop[:2]))
+    tick_r = max(t["rect"]["r"] for t in ticks)
+    ok(f"{tag} チャート {label}：すべての列が図の中に収まる（最初の列は目盛りの数値の右 {xs[0] - pitch / 2 - tick_r:.1f}px、最後の列は図の右端の内側 {sr['r'] - xs[-1]:.1f}px）", xs[0] - pitch / 2 >= tick_r + 2 and sr["r"] - xs[-1] >= 3, (xs[0], xs[-1], tick_r, sr))
+    # ---- 印の太さ
+    lw_min = min(col["lw"] for col in cols)
+    dmin = min(dot_diam(col) for col in cols)
+    need_dot = 6.0 if pitch >= 6.0 else 4.5
+    ok(f"{tag} チャート {label}：線は画面上で 1.5px 以上（{lw_min}px）、点は直径 {need_dot}px 以上（縁取りを含めて最小 {dmin:.1f}px。列の間隔 {pitch:.2f}px に合わせる）",
+       lw_min >= 1.5 and dmin >= need_dot - 0.01, (lw_min, dmin, pitch))
+    ok(f"{tag} チャート {label}：隣の列の線が重ならない（線の太さ {max(col['lw'] for col in cols)}px < 列の間隔 {pitch:.2f}px）" + ("。点の塗りも隣と重ならない（塗りの直径 %.1fpx <= 間隔）" % max(2 * col["r"] for col in cols) if pitch >= 5 else "。間隔が 5px 未満の幅では、点は隣と重なるが、並びの曲線として読める"),
+       max(col["lw"] for col in cols) <= pitch - 0.3 and (pitch < 5 or max(2 * col["r"] for col in cols) <= pitch + 0.01), (pitch, max(col["lw"] for col in cols), max(2 * col["r"] for col in cols)))
+    # ---- 色
+    lg_items = c.read()["legendItems"]
+    lg_col = {k: it["color"] for k, it in enumerate(lg_items)}
+    mx = d["maxMed"]
+    nb = len(legend_ranges(mx))
+    bad = []
+    for i, col in zip(ex["order"], cols):
+        if i in ex["nopop"]:
+            continue
+        lv = level_spec(stats[i]["median"], mx)
+        if col["dfill"] != lg_col.get(lv):
+            bad.append((BLOCKS[i]["name"], stats[i]["median"], lv, col["dfill"], lg_col.get(lv)))
+    ok(f"{tag} チャート {label}：人が住む {nl} 町丁目の点の色が、地図の5段階（凡例の色。整数部で段階を決める）と一致", not bad and nl > 0, bad[:4])
+    liv = [col for i, col in zip(ex["order"], cols) if i in ex["living"]]
+    npp = [col for i, col in zip(ex["order"], cols) if i in ex["nopop"]]
+    low = [col for i, col in zip(ex["order"], cols) if i in ex["living"] and stats[i]["median"] < 1]
+    if low:
+        e0 = rgb(low[0]["dstroke"])
+        ok(f"{tag} チャート {label}：中央値が 1 未満の点（{len(low)} 町丁目）は、白に近い塗り（輝度 {lum(rgb(low[0]['dfill'])):.2f}）に、濃い緑の縁取り（{low[0]['dsw']}px、白に対するコントラスト比 {contrast(e0, WHITE):.1f}）",
+           lum(rgb(low[0]["dfill"])) > 0.9 and low[0]["dsw"] >= 1.2 and contrast(e0, WHITE) >= 7 and all(col["dstroke"] == low[0]["dstroke"] and col["dsw"] == low[0]["dsw"] for col in low), (low[0]["dfill"], low[0]["dstroke"], low[0]["dsw"]))
+    gr = lambda v: max(v) - min(v) <= 14
+    ok(f"{tag} チャート {label}：人が住む町丁目の線は緑（{liv[0]['lstroke']}）、人口 0 の町丁目（{len(npp)}）の線と点は灰色（{npp[0]['lstroke'] if npp else None}、{npp[0]['dfill'] if npp else None}）で、緑の線とも違う",
+       bool(liv) and rgb(liv[0]["lstroke"])[1] > rgb(liv[0]["lstroke"])[0] + 25 and all(col["lstroke"] == liv[0]["lstroke"] for col in liv)
+       and bool(npp) and all(gr(rgb(col["lstroke"])) and gr(rgb(col["dfill"])) and col["lstroke"] != liv[0]["lstroke"] and col["dfill"] not in lg_col.values() for col in npp)
+       and all(contrast(rgb(col["lstroke"]), WHITE) >= 3 for col in npp), (liv[0]["lstroke"] if liv else None, npp[0]["lstroke"] if npp else None, npp[0]["dfill"] if npp else None))
+    # ---- 人口 0 のまとまり
+    bg = ch["nopopBg"]
+    ok(f"{tag} チャート {label}：人口 0 のまとまりは灰色の地で囲まれ、人口 0 の {len(npp)} 列だけを含み、図の高さいっぱい",
+       bg is not None and all(bg["l"] <= col["x"] <= bg["r"] for col in npp) and not any(bg["l"] <= col["x"] <= bg["r"] for col in liv)
+       and abs(bg["b"] - y0) <= 1.5 and (not slope or abs((bg["b"] - bg["t"]) - slope * ex["yMax"]) <= 1.5), (bg, xs[nl - 1], xs[nl]))
+    # ---- 軸の名前、並びの向き、「人口 0」
+    tt, dr, npx = ch["title"], ch["dir"], ch["nopopText"]
+    inside = lambda t: t["rect"]["l"] >= sr["l"] - 0.5 and t["rect"]["r"] <= sr["r"] + 0.5 and t["rect"]["t"] >= sr["t"] - 0.5 and t["rect"]["b"] <= sr["b"] + 0.5
+    ok(f"{tag} チャート {label}：図の左上に、横書き1行の軸の名前「{CHART_TITLE}」（{tt['fs']}px、左端 {tt['rect']['l'] - sr['l']:.0f}px、上端 {tt['rect']['t'] - sr['t']:.0f}px、高さ {tt['rect']['h']:.0f}px）",
+       tt["text"] == CHART_TITLE and tt["fs"] >= 14 and tt["rect"]["l"] - sr["l"] <= 24 and tt["rect"]["t"] - sr["t"] <= 12 and tt["rect"]["h"] <= 2 * tt["fs"] * 1.2 and inside(tt), tt)
+    live_c = (xs[0] + xs[nl - 1]) / 2
+    ok(f"{tag} チャート {label}：横軸の下に、並びの向き「{DIR_TEXT[sort]}」（{dr['fs']}px）が、人が住む町丁目のまとまりの下にある",
+       dr["text"] == DIR_TEXT[sort] and dr["fs"] >= 14 and dr["rect"]["t"] >= y0 and inside(dr) and abs((dr["rect"]["l"] + dr["rect"]["r"]) / 2 - live_c) <= 30, (dr["text"], dr["rect"], live_c))
+    ok(f"{tag} チャート {label}：人口 0 のまとまりの下に「{NOPOP_TEXT}」（{npx['fs']}px）。まとまりを示すかっこもある",
+       npx["text"] == NOPOP_TEXT and npx["fs"] >= 14 and npx["rect"]["t"] >= y0 and inside(npx) and npx["rect"]["l"] <= bg["r"] + 1 and npx["rect"]["r"] >= bg["l"] - 1
+       and ch["bracket"] is not None and abs(ch["bracket"]["l"] - bg["l"]) <= 2 and abs(ch["bracket"]["r"] - bg["r"]) <= 2 and ch["bracket"]["t"] >= y0, (npx, bg, ch["bracket"]))
+    # ---- 名前
+    labs = ch["labels"]
+    want_texts = {BLOCKS[i]["name"] if i != here_i else HERE_PREFIX + BLOCKS[i]["name"] for i in ex["labeled"]}
+    ok(f"{tag} チャート {label}：印の上に書かれた町丁目名は {sorted(want_texts)} だけ（ほかの町丁目名は書かない。字は 14px 以上）",
+       {l["text"] for l in labs} == want_texts and len(labs) == len(want_texts) and all(l["fs"] >= 14 for l in labs), [(l["text"], l["fs"]) for l in labs])
+    if here_i is not None:
+        hl_ = [l for l in labs if l["key"] == BLOCKS[here_i]["key"]]
+        ok(f"{tag} チャート {label}：地点の町丁目の名前は「{HERE_PREFIX}{HERE_NAME}」の形", len(hl_) == 1 and hl_[0]["text"] == HERE_PREFIX + HERE_NAME, [l["text"] for l in labs])
+    marks = {col["key"]: mark_rects(col) for col in cols}
+    colby = {col["key"]: col for col in cols}
+    all_marks = [m for k in marks for m in marks[k]]
+    others = [t["rect"] for t in ch["allTexts"]]
+    bad = []
+    for l in labs:
+        lr = l["rect"]
+        if not (lr["l"] >= sr["l"] and lr["r"] <= sr["r"] and lr["t"] >= sr["t"] and lr["b"] <= sr["b"]):
+            bad.append((l["text"], "図の外"))
+        if any(rects_hit(lr, m) for m in all_marks):
+            bad.append((l["text"], "印と重なる"))
+        for t in ch["allTexts"]:
+            if t["rect"] is not lr and t["text"] != l["text"] and rects_hit(lr, t["rect"]):
+                bad.append((l["text"], "ほかの文字と重なる", t["text"]))
+        own = colby[l["key"]]
+        top = min(min(m["t"] for m in marks[l["key"]]), own["y1"])
+        if lr["b"] > top + 0.5:
+            bad.append((l["text"], "印の上にない"))
+        for why in leader_ok(l, own, marks[l["key"]], ch["allTexts"], marks):
+            bad.append((l["text"], why))
+    ok(f"{tag} チャート {label}：名前は印の上にあり、印・ほかの名前・軸の文字と重ならず、図の端を越えない。名前が列の真上からずれた（上に上がった）ときは、列まで線で結ぶ", not bad and len(labs) > 0, bad[:4])
+    # ---- 文字の重なり・切れ（すべての文字）
+    bad = []
+    for a in range(len(ch["allTexts"])):
+        ta = ch["allTexts"][a]
+        if not inside(ta):
+            bad.append((ta["text"], "図の外"))
+        if ta["fs"] < 14:
+            bad.append((ta["text"], "14px 未満"))
+        for b2 in range(a + 1, len(ch["allTexts"])):
+            tb = ch["allTexts"][b2]
+            if rects_hit(ta["rect"], tb["rect"]):
+                bad.append((ta["text"], tb["text"], "重なる"))
+    ok(f"{tag} チャート {label}：図の中の文字（{len(ch['allTexts'])} 個）はすべて 14px 以上、図の中に収まり（切れない）、互いに重ならない", not bad, bad[:4])
+    ok(f"{tag} チャート {label}：軸の文字（目盛り・軸の名前・並びの向き・「人口 0」）は、どの印とも重ならない",
+       not any(rects_hit(t["rect"], m) for t in ch["allTexts"] if t["text"] in set(x["text"] for x in ticks) | {CHART_TITLE, DIR_TEXT[sort], NOPOP_TEXT} for m in all_marks), "")
+    # ---- 地点の町丁目の青い縦の帯
+    if here_i is not None:
+        hk = BLOCKS[here_i]["key"]
+        hr = ch["here"]
+        fill = rgb(hr["fill"]) if hr else None
+        ok(f"{tag} チャート {label}：地点の町丁目（{HERE_NAME}）の列が、青い縦の帯（.bc-here、色 {hr['fill'] if hr else None}）で強調され、帯は列を含み、図の高さいっぱい",
+           hr is not None and hr["key"] == hk and fill[2] > fill[0] + 30 and fill[2] >= fill[1] and hr["rect"]["l"] <= colby[hk]["x"] <= hr["rect"]["r"] and hr["rect"]["w"] >= max(pitch, 5)
+           and slope and abs(hr["rect"]["b"] - y0) <= 1.5 and abs((hr["rect"]["b"] - hr["rect"]["t"]) - slope * ex["yMax"]) <= 1.5 and "is-current" in colby[hk]["cls"], (hr, colby[hk]["cls"]))
+    else:
+        ok(f"{tag} チャート {label}：地点が選ばれていないので、青い縦の帯も「{HERE_PREFIX}」の名前もない", ch["here"] is None and not any(HERE_PREFIX in l["text"] for l in labs), (ch["here"], [l["text"] for l in labs]))
+    # ---- 凡例：図に重ねず、図の下に横に並ぶ
+    lr_ = ch["legendRect"]
+    expect_lg = legend_labels(mx) + ([NOPOP_LEGEND] if ex["nopop"] or d["nopop"] else [])
+    got_lg = [it["text"] for it in ch["legendItems"]]
+    tops = sorted({round(it["rect"]["t"]) // 3 for it in ch["legendItems"]})
+    ok(f"{tag} チャート {label}：凡例（#blocks-legend）は図に重ねず、図の下（出典の上）に横に並ぶ（{len(ch['legendItems'])} 項目が {len(tops)} 行。図の下端 {sr['b']:.0f} <= 凡例の上端 {lr_['t'] if lr_ else None}）。範囲の数は地図と同じ {expect_lg[:2]}…",
+       ch["legendVisible"] and ch["legendInMap"] is False and lr_["t"] >= sr["b"] - 0.5 and lr_["b"] <= ch["sourceRect"]["t"] + 0.5 and got_lg[:len(legend_labels(mx))] == legend_labels(mx) and any(NOPOP_LEGEND in g_ for g_ in got_lg)
+       and len(tops) < len(ch["legendItems"]) and (mobile or len(tops) <= 2), (lr_, sr, got_lg, tops))
+    # ---- 切り替えのボタン
+    ok(f"{tag} チャート {label}：操作の帯の、徒歩の分数の後ろに、見出し「{DISPLAY_HEAD}」と切り替え「地図」「チャート」（id=blocks-mode-map・blocks-mode-chart）。チャートが押された状態（aria-pressed）。文字 16px 以上",
+       ch["displayHead"] == DISPLAY_HEAD and ch["displayHeadVis"] and ch["afterMinutes"] and ch["displayInBar"] and ch["btnMap"]["text"] == "地図" and ch["btnChart"]["text"] == "チャート"
+       and ch["btnMap"]["pressed"] == "false" and ch["btnChart"]["pressed"] == "true" and ch["btnMap"]["vis"] and ch["btnChart"]["vis"] and ch["btnMap"]["fs"] >= 16 and ch["btnChart"]["fs"] >= 16
+       and ch["barRect"] is not None and ch["barRect"]["b"] <= mr["t"] + 0.5, (ch["btnMap"], ch["btnChart"], ch["displayHead"], ch["afterMinutes"]))
+    ok(f"{tag} チャート {label}：横にはみ出さない（ページ幅との差 {ch['docOverflowX']}）", ch["docOverflowX"] <= 0, ch["docOverflowX"])
+    if shot:
+        c.shot(shot)
+    return ch
+
+
+def screen_pt_of_col(col, frac_from_top=0.5):
+    return col["x"], col["hit"]["t"] + col["hit"]["h"] * frac_from_top
+
+
+def check_chart_pixels(c, tag):
+    """スクリーンショットの画素でも、印が見えること：人が住む町丁目の線の上の画素が白でない（緑）、点が線と見分けられる、人口 0 のまとまりの灰色の地、青い帯"""
+    page = c.page
+    ch = page.evaluate(CHARTJS)
+    png = page.screenshot()
+    im = np.array(Image.open(io.BytesIO(png)).convert("RGB"), dtype=float)
+    cols = ch["cols"]
+    r, stats, d = c.ref()
+    liv = [col for col in cols if "is-nopop" not in col["cls"]]
+    npp = [col for col in cols if "is-nopop" in col["cls"]]
+    miss = 0
+    for col in liv:
+        # 線の中ほど（線が 1px 以上あれば、その中心の画素は緑がかっている）。最小 = 最大の列（線の長さ 0）は点だけなので除く
+        ytop, ybot = min(col["y1"], col["y2"]), max(col["y1"], col["y2"])
+        if ybot - ytop < 2:
+            continue
+        y = int(round((ytop + ybot) / 2))
+        x = int(round(col["x"] - 0.5))
+        row = im[y, max(0, x - 1):x + 2]
+        if not (row.min(axis=1) < 215).any():
+            miss += 1
+    ok(f"{tag} 画素：人が住む {len(liv)} 町丁目の線の上の画素が、白い背景と見分けられる（見えない列 {miss}）", miss <= max(1, int(len(liv) * 0.02)), miss)
+    # 点：点の中心の画素が、周りの白（背景）と違う
+    miss = 0
+    for col in liv:
+        cx, cy = int(round((col["dot"]["l"] + col["dot"]["r"]) / 2 - 0.5)), int(round((col["dot"]["t"] + col["dot"]["b"]) / 2 - 0.5))
+        if im[cy, cx].min() > 240 and "choro-0" not in col["dotCls"]:
+            miss += 1
+    pitch_ = (liv[-1]["x"] - liv[0]["x"]) / (len(liv) - 1)
+    ok(f"{tag} 画素：点の中心の画素が白でない（段階 2〜5。見えない点 {miss}。列の間隔 {pitch_:.2f}px で、点が隣の点の白い縁取りに重なる幅では 2% まで許す）", miss <= (0 if pitch_ >= 5 else max(1, int(len(liv) * 0.02))), miss)
+    bg = ch["nopopBg"]
+    px = im[int(bg["t"] + 6), int((bg["l"] + bg["r"]) / 2)]
+    ok(f"{tag} 画素：人口 0 のまとまりの地が、白い背景と違う灰色（{px.tolist()}）", px.max() < 250 and abs(px.max() - px.min()) < 14, px.tolist())
+    if ch["here"]:
+        hr = ch["here"]["rect"]
+        px = im[int(hr["t"] + 8), int((hr["l"] + hr["r"]) / 2)]
+        ok(f"{tag} 画素：地点の町丁目の帯の画素が青い（{px.tolist()}）", px[2] > px[0] + 25, px.tolist())
+
+
+def to_chart_state(c, minutes, cat_key, sort):
+    c.set_cats(cat_key)
+    c.set_minutes(minutes)
+    if cat_key != "none":
+        c.set_sort(sort)
+    c.page.evaluate("window.scrollTo(0, 0)")      # 幅 800px 未満では、ボタンを押すとページがスクロールする。図が画面に入るよう戻す
+    c.page.mouse.move(2, 2)                       # カーソルが図の上に残って、印が強調されたままにならないように
+    c.settle(450)
+
+
+def check_chart(p, w, h, tag):
+    """チャート：画面の大きさごとに、条件（分数 5・10・15 × 絞り込み（全大区分／「子育て」だけ／大区分なし）× 並び（多い順・少ない順）× 地点（なし・東雲一丁目））を確認し、
+    そのあとに、印のホバー・クリック、一覧との連動、視点の行き来、画面の大きさの変更を確認する"""
+    tag = f"{tag}-chart"
+    b, page, reqs = open_page(p, w, h, tag)
+    c = Ctx(page, tag)
+    mobile = w < 800
+    c.settle(300)
+    page.keyboard.press("3")
+    c.settle(900)
+    s = c.read()
+    ok(f"{tag} 町丁目の比較に入ると、表示は地図（state.blockDisplay = 'map'、「地図」が押された状態）で、図（#blocks-chart）はない", page.evaluate("KotoApp.state.blockDisplay") == "map" and page.evaluate("document.getElementById('blocks-mode-map').getAttribute('aria-pressed')") == "true" and page.evaluate("document.getElementById('blocks-chart') === null && KotoApp.blockChart() === null"), "")
+    ok(f"{tag} 切り替えは地図のときも徒歩の分数の後ろにあり（見出し「{DISPLAY_HEAD}」）、俯瞰・主観視点の操作の帯には出ない", page.evaluate(CHARTJS)["displayHeadVis"] and page.evaluate(CHARTJS)["afterMinutes"], "")
+    page.click("#blocks-mode-chart")
+    c.settle(800)
+    ok(f"{tag} 「チャート」を押すと、state.blockDisplay = 'chart' になり、図が出る", page.evaluate("KotoApp.state.blockDisplay") == "chart" and page.evaluate("!!document.getElementById('blocks-chart')"), "")
+
+    for here_name, here_i in ((None, None), (HERE_NAME, NAME_INDEX[HERE_NAME])):
+        if here_name:
+            c.set_cats("all")           # 前の条件（大区分なし）のまま移ると、図の代わりに案内が出る
+            page.keyboard.press("2")
+            c.settle(800)
+            ok(f"{tag} 主観視点へ移ると、地図に戻る（図はなく、#map-svg が見える）", page.evaluate(CHARTJS)["mapSvgVisible"] and page.evaluate("document.getElementById('blocks-chart') === null && KotoApp.blockChart() === null"), "")
+            page.click("#subj-presets button:has-text('東雲一丁目')")
+            c.settle(1000)
+            page.keyboard.press("3")
+            c.settle(1000)
+            ok(f"{tag} 町丁目の比較に戻ると、チャートが出る（state.blockDisplay を保つ）", page.evaluate("KotoApp.state.blockDisplay") == "chart" and page.evaluate("!!document.getElementById('blocks-chart')"), "")
+        for cat_key in ("all", "kosodate", "none"):
+            for minutes in (5, 10, 15):
+                for sort in (("desc", "asc") if cat_key != "none" else ("desc",)):
+                    to_chart_state(c, minutes, cat_key, sort)
+                    label = f"{minutes}分・{CAT_LABEL[cat_key]}・" + ("多い順" if sort == "desc" else "少ない順") + f"・地点{'あり（' + here_name + '）' if here_name else 'なし'}"
+                    shot = None
+                    if minutes == 10 and cat_key == "all":
+                        shot = f"chart-{minutes}min-{cat_key}-{sort}" + ("-shinonome" if here_name else "")
+                    elif minutes == 10 and cat_key == "none" and not here_name:
+                        shot = "chart-10min-none"
+                    check_chart_state(c, label, minutes, cat_key, sort, here_i, shot)
+    # ---- 保存用のスクリーンショット（徒歩10分・全大区分）：多い順で地点なし／多い順で東雲一丁目／少ない順
+    to_chart_state(c, 10, "all", "desc")
+    page.mouse.move(2, 2)
+    c.settle(300)
+    page.screenshot(path=SHOTS + f"chart-{tag.replace('-chart', '')}-desc-shinonome.png")
+    check_chart_pixels(c, tag)
+    to_chart_state(c, 10, "all", "asc")
+    page.screenshot(path=SHOTS + f"chart-{tag.replace('-chart', '')}-asc-shinonome.png")
+    check_chart_pixels(c, tag)
+    to_chart_state(c, 10, "all", "desc")
+
+    # ---- ホバー：印の列（図の高さいっぱい）でツールチップ・印と一覧の行の強調。一覧はスクロールしない
+    r, stats, d = c.ref()
+    ex = chart_expect(stats, d, "desc", NAME_INDEX[HERE_NAME])
+    page.evaluate("window.scrollTo(0, 0)")
+    page.mouse.move(2, 2)
+    c.settle(200)
+    ch = page.evaluate(CHARTJS)
+    scroll0 = ch["ulScroll"]
+    picks = [ex["living"][0], ex["living"][len(ex["living"]) // 2], ex["living"][-1], ex["nopop"][0], ex["nopop"][-1], NAME_INDEX[HERE_NAME]]
+    colby = {col["key"]: col for col in ch["cols"]}
+    for i in picks:
+        col = colby[BLOCKS[i]["key"]]
+        for frac, where in ((0.04, "上端"), (0.5, "中ほど"), (0.96, "下端")):
+            x, y = screen_pt_of_col(col, frac)
+            page.mouse.move(x, y)
+            c.settle(120)
+            h_ = page.evaluate(CHARTJS)
+            st = stats[i]
+            want_tip = BLOCKS[i]["name"] + "\n" + ("中央値 %s 施設（最小 %d〜最大 %d）\n人口 %s 人%s" % (fnum(st["median"]), st["min"], st["max"], format(BLOCKS[i]["pop"], ","), "（順位なし）" if i in ex["nopop"] else ""))
+            hc = [x_["key"] for x_ in h_["cols"] if x_["hover"]]
+            ok(f"{tag} ホバー（{BLOCKS[i]['name']}・列の{where}）：ツールチップは地図のときと同じ内容（町丁目名、中央値（最小〜最大）、人口）、その印だけが強調され（is-hover と強調の地）、一覧の同じ行が強調され、一覧はスクロールしない",
+               collapse(h_["tooltip"]) == collapse(want_tip) and hc == [BLOCKS[i]["key"]] and h_["hl"] is not None and h_["hl"]["l"] <= col["x"] <= h_["hl"]["r"]
+               and h_["hoverRowKey"] == BLOCKS[i]["key"] and h_["ulScroll"] == scroll0 and h_["tooltipFs"] >= 14, (h_["tooltip"], hc, h_["hoverRowKey"], h_["ulScroll"], scroll0))
+        page.mouse.move(2, 2)
+        c.settle(120)
+    h_ = page.evaluate(CHARTJS)
+    ok(f"{tag} ホバー：カーソルを外すと、ツールチップ・印の強調・一覧の行の強調が消える", h_["tooltip"] is None and not any(x_["hover"] for x_ in h_["cols"]) and h_["hl"] is None and h_["hoverRowKey"] is None, (h_["tooltip"], h_["hoverRowKey"]))
+    # ---- 一覧の行にカーソルを重ねる（フォーカスする）と、図の同じ印を強調し、その町丁目名を印の上に出す
+    unl = [i for i in ex["living"] if i not in ex["labeled"]]
+    for i in (unl[3], unl[len(unl) // 2], unl[-2]):
+        loc = page.locator("#blocks-list button.block-row[data-key='%s']" % BLOCKS[i]["key"])
+        loc.scroll_into_view_if_needed()
+        c.settle(100)
+        loc.hover()
+        c.settle(200)
+        h_ = page.evaluate(CHARTJS)
+        hv = h_["hoverLabels"]
+        col = {x_["key"]: x_ for x_ in h_["cols"]}[BLOCKS[i]["key"]]
+        allm = [m for x_ in h_["cols"] for m in mark_rects(x_)]
+        lab_ok = len(hv) == 1 and hv[0]["text"] == BLOCKS[i]["name"] and hv[0]["rect"]["b"] <= min(m["t"] for m in mark_rects(col)) + 0.5 and not any(rects_hit(hv[0]["rect"], m) for m in allm) \
+            and not any(rects_hit(hv[0]["rect"], t["rect"]) for t in h_["allTexts"] if t["text"] != BLOCKS[i]["name"]) and hv[0]["rect"]["l"] >= h_["svgRect"]["l"] and hv[0]["rect"]["r"] <= h_["svgRect"]["r"] \
+            and not leader_ok(hv[0], col, mark_rects(col), h_["allTexts"], {x_["key"]: mark_rects(x_) for x_ in h_["cols"]})
+        # ずっと出している名前も、置き直されたあと、印・ほかの名前と重ならない
+        for l in h_["labels"]:
+            lc = {x_["key"]: x_ for x_ in h_["cols"]}[l["key"]]
+            lab_ok = lab_ok and not any(rects_hit(l["rect"], m) for m in allm) and not any(rects_hit(l["rect"], t["rect"]) for t in h_["allTexts"] if t["text"] != l["text"]) \
+                and not leader_ok(l, lc, mark_rects(lc), h_["allTexts"], {x_["key"]: mark_rects(x_) for x_ in h_["cols"]})
+        ok(f"{tag} 一覧の行にカーソル（{BLOCKS[i]['name']}）：図の同じ印だけが強調され、その町丁目名が印の上に出る（印・ほかの名前と重ならない）。永続の名前は変わらない",
+           [x_["key"] for x_ in h_["cols"] if x_["hover"]] == [BLOCKS[i]["key"]] and lab_ok and h_["hl"] is not None and len(h_["labels"]) == len(ex["labeled"]), (hv, [x_["key"] for x_ in h_["cols"] if x_["hover"]]))
+        page.mouse.move(2, 2)
+        c.settle(150)
+        h_ = page.evaluate(CHARTJS)
+        ok(f"{tag} 一覧の行からカーソルを外すと、図の強調と名前が消える（{BLOCKS[i]['name']}）", not h_["hoverLabels"] and not any(x_["hover"] for x_ in h_["cols"]) and h_["hl"] is None, (h_["hoverLabels"], h_["hl"]))
+    # フォーカス（キーボード）
+    i = unl[10]
+    loc = page.locator("#blocks-list button.block-row[data-key='%s']" % BLOCKS[i]["key"])
+    loc.focus()
+    c.settle(200)
+    h_ = page.evaluate(CHARTJS)
+    ok(f"{tag} 一覧の行にフォーカス（{BLOCKS[i]['name']}）：図の同じ印が強調され、その名前が印の上に出る", [x_["key"] for x_ in h_["cols"] if x_["hover"]] == [BLOCKS[i]["key"]] and [l["text"] for l in h_["hoverLabels"]] == [BLOCKS[i]["name"]], ([x_["key"] for x_ in h_["cols"] if x_["hover"]], h_["hoverLabels"]))
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    c.settle(150)
+    # すでに名前が出ている町丁目（いちばん多い町丁目）は、名前を重ねて出さない
+    i = ex["most"]
+    loc = page.locator("#blocks-list button.block-row[data-key='%s']" % BLOCKS[i]["key"])
+    loc.scroll_into_view_if_needed()
+    c.settle(100)
+    loc.hover()
+    c.settle(200)
+    h_ = page.evaluate(CHARTJS)
+    ok(f"{tag} 一覧の行にカーソル（すでに名前が出ている {BLOCKS[i]['name']}）：印は強調され、名前は重ねて出さない（{len(h_['labels'])} 個のまま）", [x_["key"] for x_ in h_["cols"] if x_["hover"]] == [BLOCKS[i]["key"]] and not h_["hoverLabels"] and len(h_["labels"]) == len(ex["labeled"]), (h_["hoverLabels"],))
+    page.mouse.move(2, 2)
+    c.settle(150)
+
+    # ---- クリック：印の列のどこでも、その町丁目の代表点の主観視点へ
+    for i, frac in ((ex["living"][5], 0.1), (ex["nopop"][1], 0.9)):
+        blk = BLOCKS[i]
+        page.evaluate("window.scrollTo(0, 0)")
+        c.settle(100)
+        col = {x_["key"]: x_ for x_ in page.evaluate(CHARTJS)["cols"]}[blk["key"]]
+        x, y = screen_pt_of_col(col, frac)
+        page.mouse.click(x, y)
+        c.settle(1000)
+        s = c.read()
+        pt = s["point"] or {}
+        ok(f"{tag} 印のクリック（{blk['name']}）：主観視点へ移り、地点がその町丁目の代表点（cx, cy）。ラベルとドロップダウンもその町丁目", s["view"] == "subjective" and abs(pt.get("lon", 0) - blk["cx"]) < 1e-9 and abs(pt.get("lat", 0) - blk["cy"]) < 1e-9 and s["markerLabel"] == blk["name"] and s["ddValue"] == blk["name"], (s["view"], pt))
+        ck = page.evaluate(CHARTJS)
+        ok(f"{tag} 主観視点に移ると、地図が出る（図はなく、地図・拡大のボタンが見え、凡例・切り替え（地図｜チャート）は出ない）", ck["mapSvgVisible"] and ck["zoomVisible"] and not ck["hasSvg"] and ck["api"] is None and not ck["legendVisible"] and not ck["btnMap"]["vis"], (ck["mapSvgVisible"], ck["hasSvg"], ck["legendVisible"]))
+        page.keyboard.press("3")
+        c.settle(1000)
+        ck = page.evaluate(CHARTJS)
+        ok(f"{tag} 町丁目の比較に戻ると、チャートが出る（図があり、凡例は図の下、地点の町丁目 {blk['name']} に帯と名前）", ck["hasSvg"] and ck["display"] == "chart" and not ck["mapSvgVisible"] and ck["legendVisible"] and not ck["legendInMap"] and ck["here"] is not None and ck["here"]["key"] == blk["key"], (ck["hasSvg"], ck["display"], ck["here"]))
+    # 俯瞰視点へ
+    page.keyboard.press("1")
+    c.settle(900)
+    ck = page.evaluate(CHARTJS)
+    ok(f"{tag} 俯瞰視点へ移ると、地図が出る（図・凡例・切り替え（地図｜チャート）は出ない。state.blockDisplay は 'chart' のまま）", ck["mapSvgVisible"] and ck["zoomVisible"] and not ck["hasSvg"] and ck["api"] is None and not ck["legendVisible"] and not ck["btnChart"]["vis"] and ck["display"] == "chart", (ck["mapSvgVisible"], ck["hasSvg"], ck["display"]))
+    page.keyboard.press("3")
+    c.settle(900)
+    ck = page.evaluate(CHARTJS)
+    ok(f"{tag} 俯瞰視点から町丁目の比較に入り直すと、チャートが出る", ck["hasSvg"] and not ck["mapSvgVisible"] and ck["api"] is not None, (ck["hasSvg"], ck["mapSvgVisible"]))
+
+    # ---- 「地図」に戻す：地図（町丁目の塗り分け、凡例の置き場所）が元どおり
+    page.click("#blocks-mode-map")
+    c.settle(800)
+    sm = c.read()
+    ck = page.evaluate(CHARTJS)
+    ok(f"{tag} 「地図」を押すと、地図に戻る（図はなく、地図・拡大のボタン・「地名」が見え、町丁目が中央値の段階で塗られ、凡例は{'地図の下' if mobile else '地図の左下に重なる'}）",
+       ck["display"] == "map" and not ck["hasSvg"] and ck["api"] is None and ck["mapSvgVisible"] and ck["zoomVisible"] and ck["labelsBtnVisible"] and ck["btnMap"]["pressed"] == "true" and ck["btnChart"]["pressed"] == "false"
+       and sm["legendVisible"] and sm["legendInMap"] is (not mobile) and any("choro-" in (f["cls"] or "") for f in sm["fills"]), (ck["display"], ck["hasSvg"], sm["legendInMap"], mobile))
+    ok(f"{tag} 地図に戻したあとの凡例は、チャートにする前と同じ置き方（幅 800px 以上は地図の左下に重なり、未満は地図の下）で、class に is-below が{'付く' if mobile else '付かない'}",
+       ("is-below" in (ck["legendCls"] or "")) is mobile, ck["legendCls"])
+    page.click("#blocks-mode-chart")
+    c.settle(800)
+
+    # ---- 画面の大きさを変えると描き直す
+    sizes = ((1280, 720), (900, 700), (w, h)) if not mobile else ((360, 700), (w, h))
+    for rw, rh in sizes:
+        page.set_viewport_size({"width": rw, "height": rh})
+        c.settle(900)
+        ck = page.evaluate(CHARTJS)
+        mr = ck["mapRect"]
+        ok(f"{tag} 画面を {rw}×{rh} に変えると、図は地図の場所の大きさに描き直され（図 {ck['svgRect']['w']:.0f}×{ck['svgRect']['h']:.0f}）、{len(ck['cols'])} 列が図の中に収まる",
+           ck["hasSvg"] and close(ck["svgRect"]["w"], mr["r"] - mr["l"], 1.5) and close(ck["svgRect"]["h"], mr["b"] - mr["t"], 1.5) and abs(ck["vb"][2] - ck["svgRect"]["w"]) <= 1.5 and abs(ck["vb"][3] - ck["svgRect"]["h"]) <= 1.5
+           and len(ck["cols"]) == len(ex["order"]) and ck["cols"][0]["x"] >= ck["svgRect"]["l"] and ck["cols"][-1]["x"] <= ck["svgRect"]["r"] and all(t["rect"]["r"] <= ck["svgRect"]["r"] + 0.5 and t["rect"]["l"] >= ck["svgRect"]["l"] - 0.5 for t in ck["allTexts"]), (ck["svgRect"], mr, ck["vb"]))
+    ext = [u for u in reqs if not u.startswith(BASE)]
+    ok(f"{tag} 外部サーバーへの通信なし（{len(reqs)} 件）", not ext, ext)
+    b.close()
+
+
+def check_chart_wait(p):
+    """チャートのまま、格子点ごとの計算が終わるまでは「区内全体を計算中」、終わると図が出る"""
+    tag = "chart-wait"
+    b, page, reqs = open_page(p, 1600, 900, tag, init_script=HOLD)
+    c = Ctx(page, tag)
+    page.wait_for_function("KotoApp.walk.gridStatus === 'computing'", timeout=15000)
+    page.keyboard.press("3")
+    c.settle(500)
+    page.click("#blocks-mode-chart")
+    c.settle(600)
+    ch = page.evaluate(CHARTJS)
+    ok(f"{tag} 計算中にチャートにすると、図の代わりに「{WAIT_MSG}」が出る（図はなく、blockChart() は null、凡例は出ない）", ch["display"] == "chart" and not ch["hasSvg"] and ch["msg"] == WAIT_MSG and ch["api"] is None and not ch["legendVisible"] and not ch["mapSvgVisible"], (ch["msg"], ch["hasSvg"], ch["api"]))
+    c.shot("chart-00-computing")
+    page.evaluate("window.__go()")
+    page.wait_for_function("KotoApp.walk.gridStatus === 'ready'", timeout=30000)
+    c.settle(900)
+    ch = page.evaluate(CHARTJS)
+    r, stats, d = c.ref()
+    ex = chart_expect(stats, d, "desc", None)
+    ok(f"{tag} 計算が終わると、案内が消えて図が出る（{len(ex['order'])} 列、独立の計算の並びと一致）", ch["hasSvg"] and ch["msg"] is None and ch["api"] is not None and ch["api"]["order"] == [BLOCKS[i]["key"] for i in ex["order"]], (ch["hasSvg"], ch["msg"]))
+    b.close()
+
+
+
 # ---------------------------------------------------------------- 実行
 
 def static_checks():
@@ -1614,6 +2248,9 @@ with sync_playwright() as p:
     check_na(p)
     check_computing(p)
     check_legend_breakpoint(p)
+    check_chart_wait(p)
+    for cw_, ch_, ct_ in ((1600, 900, "pc"), (1280, 720, "md"), (390, 844, "sp")):
+        check_chart(p, cw_, ch_, ct_)
     for ew, eh, et in ((1600, 900, "pc"), (1280, 720, "md"), (390, 844, "sp")):
         check_entry(p, ew, eh, et + "-entry")
 

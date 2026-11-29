@@ -37,6 +37,14 @@
         <span class="bar-label">徒歩</span>
         <div id="subj-minute-btns" class="minutes" role="group" aria-label="徒歩の分数"></div>
         <span class="bar-hint"><span class="nb">80 m を1分として計算</span><span class="nb nb-age">（年代によらず同じ）</span></span>
+        <!-- 町丁目の比較：地図の場所に出すものの切り替え（地図｜チャート）。徒歩の分数の後ろ。町丁目の比較のときだけ出す -->
+        <span class="bar-display" id="blocks-display">
+          <span class="bar-label">表示</span>
+          <div id="blocks-display-btns" class="minutes" role="group" aria-label="表示の切り替え">
+            <button type="button" id="blocks-mode-map" aria-pressed="true">地図</button>
+            <button type="button" id="blocks-mode-chart" aria-pressed="false">チャート</button>
+          </div>
+        </span>
       </div>
     </div>
 
@@ -52,6 +60,8 @@
       <p id="map-guide" class="map-guide" hidden>地図をクリックして地点を選ぶ</p>
       <!-- 町丁目の比較：中央値の5段階の色（app.js が中身を作る） -->
       <div id="blocks-legend" class="blocks-legend" aria-label="凡例：町丁目ごとの中央値" hidden></div>
+      <!-- 町丁目の比較のチャート：図（<svg id="blocks-chart">）は app.js がチャートのときだけここに作る。計算中・大区分なしのときは、図の代わりにこの案内を出す -->
+      <p id="blocks-chart-msg" class="chart-msg" role="status" hidden></p>
       <p id="map-status" class="map-status" role="status">読み込み中</p>
     </div>
 
