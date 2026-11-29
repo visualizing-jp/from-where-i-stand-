@@ -7,10 +7,18 @@
   KotoWalk.countReach(KotoApp.walk.gridReach, KotoApp.getFacilityMask(), 分数 × 80)
 の結果と KotoApp.walk.grid.block、KotoApp.walk.gridReach.ok を取り出し（notes/data-contract.md の blockStats の項の入力そのもの）、
 Python 側で、町丁目ごとの n・最小・中央値・最大、順位（同じ中央値は同じ順位。自分より中央値が大きい町丁目の数 + 1）、
-5段階の区切り（中央値の最大値を5等分。最大値が 5 未満のときは 1 件刻み）、見出しの数字と文を計算し、画面と照合する。
+5段階の区切り（1段目は中央値が 1 未満、残りの4段は 1 から中央値の最大値までを4等分。最大値が 5 未満のときは 1 件刻み）、見出しの数字と文を計算し、画面と照合する。
   - 一覧の 155 行：順位・町丁目名・値（「12（3〜20）」「計算できません」）、並び（多い順・少ない順。同じ値は blocks.geojson の順。n = 0 は末尾）、横棒の長さ
-  - 見出し：リード、「最小の中央値〜最大の中央値」、単位、「155 町丁目のうち、届く施設が 0 の町は N」
-  - 凡例（#blocks-legend）の範囲の数と色、地図の町丁目の塗りの段階（凡例の色と一致、段階が上がるほど濃い緑、n = 0 は灰色）
+  - 見出し：リード、「最小の中央値〜最大の中央値」、単位、「人が住む N 町丁目のうち、中央値が 1 未満は M」（数えるのは中央値が 1 未満の町丁目。0.5 も入る）
+  - 凡例（#blocks-legend）の表記（1段目は「1 未満」、最後の段の上端は見出しの数字の上端と同じ値）と色、地図の町丁目の塗りの段階（凡例の色と一致、段階が上がるほど濃い緑、n = 0 は灰色）
+  - 色の濃さ：1段目は濃い緑の縁取り（画面上で 1.5px 以上、白に対して 7 以上のコントラスト比）で、隣の面の白い縁に隠れない描画順。
+    2〜5段目は、白に対して 1.5 以上、隣り合う段どうしで 1.3 以上のコントラスト比（WCAG の相対輝度から計算）。スクリーンショットの画素でも、
+    中央値が 1 未満の町丁目（有明三丁目・四丁目、青海二丁目）の縁取りの画素が、白い背景の上に見えていること
+  - 凡例の置き場所：幅 800px 以上は地図の左下に重ねる。幅 800px 未満（799px で確認）は、地図に重ねず、地図の下（出典の上）に横に並べる。画面の幅を変えたときも入れ替わる
+  - 地図の町丁目にカーソルを重ねても、一覧はスクロールしない（行の強調だけ）
+  - 大区分が1つもないとき：見出しは案内の文、地図の町丁目はすべて灰色、凡例は出さない
+  - 行を Enter で選んで主観視点へ移ったとき、フォーカスは「主観視点」ボタン。行の aria-label
+  - 一覧の上の注記：1280×720（1600×900 でも）で3行以内、一覧が6行以上見える
   - 絞り込みの件数（区全体）、読み方の添え書き、並びのボタン
   - KotoApp.blockStats() の返す配列が、Python 側の計算と一致すること（実装の返す値を、独立の計算と突き合わせる）
 条件：分数 5・10・15 × 絞り込み（全大区分／「子育て」だけ／大区分なし）× 並び（多い順・少ない順）、画面 1600×900・1280×720・390×844。
@@ -19,12 +27,15 @@ Python 側で、町丁目ごとの n・最小・中央値・最大、順位（�
 俯瞰視点・主観視点へ戻ったときに操作の帯と凡例が残らないこと、計算中の表示。
 スクリーンショットは notes/shots7/check-*.png に保存する。
 """
+import io
 import json
 import math
 import os
 import re
 import sys
 from playwright.sync_api import sync_playwright
+from PIL import Image
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
 BASE = "http://127.0.0.1:8765/"
@@ -50,8 +61,11 @@ NO_CALC = "計算できません"
 CURRENT_BADGE = "いまの地点"
 LIST_HEAD = "町丁目の一覧"
 SORT_LABELS = {"desc": "多い順", "asc": "少ない順"}
-READING_NOTE = ("棒は町内に均等に置いた地点の中央値、線は最小〜最大です（住まいの位置ではありません）。区外の施設は数えていないので、区境の町は実際より少なく出ます。"
-                "行を選ぶと、その町の代表点の主観視点に移ります（代表点の数は中央値と同じとは限りません）")
+READING_NOTE = ("棒は町内の地点の中央値、線は最小〜最大。区外の施設は数えず、区境の町は少なめです。"
+                "行を選ぶと町の代表点の主観視点へ（数は中央値と異なります）")
+LOW_LABEL = "1 未満"
+ROW_ARIA_TAIL = "。選ぶと主観視点に移ります"
+NAMED_LOW = ["有明三丁目", "有明四丁目", "青海二丁目"]       # 中央値が 1 未満の町丁目（地図の南側。10分・全大区分）
 NOPOP_LEGEND = "人口 0（順位なし）"
 FILTER_NOTE = "区全体の件数"
 SPEED = 80
@@ -107,10 +121,11 @@ def derive(stats):
     asc = sorted(popd, key=lambda i: (med[i], i)) + nopop + na
     mx = max(med.values()) if popd else 0
     mn = min(med.values()) if popd else 0
+    under1 = sum(1 for i in popd if med[i] < 1)       # 中央値が 1 未満（0 と 0.5）
     zero = sum(1 for i in popd if med[i] == 0)
     allmax = max([s["max"] for s in stats if s["n"] > 0] or [0])      # 横棒の横軸の長さ：全町丁目（人口 0 も含む）の「最大」の最大値
     return {"valid": popd, "nopop": nopop, "na": na, "inval": na, "rank": rank, "desc": desc, "asc": asc,
-            "maxMed": mx, "minMed": mn, "zero": zero, "npop": len(popd), "axisMax": allmax}
+            "maxMed": mx, "minMed": mn, "under1": under1, "zero": zero, "npop": len(popd), "axisMax": allmax}
 
 
 def level_real(v, mx):
@@ -158,6 +173,36 @@ def block_containing(lon, lat):
             if point_in_polygon(lon, lat, poly[0]) and not any(point_in_polygon(lon, lat, h) for h in poly[1:]):
                 return i
     return None
+
+
+def legend_labels(mx):
+    """凡例の表記：1段目は「1 未満」、残りは「下端〜上端」（下端と上端が同じなら1つ）。最後の段の上端は、見出しの数字の上端（mx）と同じ値"""
+    rng = legend_ranges(mx)
+    out = []
+    for k, (lo, hi) in enumerate(rng):
+        if k == 0:
+            out.append(LOW_LABEL)
+            continue
+        hi_t = fnum(mx) if k == len(rng) - 1 else str(hi)
+        out.append(str(lo) if str(lo) == hi_t else "%d〜%s" % (lo, hi_t))
+    return out
+
+
+def rel_lum(c):
+    def f(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+
+
+def contrast(a, b):
+    la, lb = rel_lum(a), rel_lum(b)
+    if la < lb:
+        la, lb = lb, la
+    return (la + 0.05) / (lb + 0.05)
+
+
+WHITE = [255, 255, 255]
 
 
 def rgb(s):
@@ -221,7 +266,7 @@ READB = """() => {
   qa('.switch button').forEach((b) => { sw[b.dataset.view] = { pressed: b.getAttribute('aria-pressed'), text: norm(b.textContent), kbd: b.querySelector('kbd') ? norm(b.querySelector('kbd').textContent) : null, id: b.id }; });
   const list = q('#blocks-list');
   const rows = qa('#blocks-list button.block-row').filter(vis).map((b) => ({
-    key: b.dataset.key, text: norm(b.textContent), fs: minFs(b),
+    key: b.dataset.key, text: norm(b.textContent), fs: minFs(b), aria: b.getAttribute('aria-label'),
     cur: b.classList.contains('is-current') || (b.closest('li') && b.closest('li').classList.contains('is-current')),
     liCount: b.closest('li') ? 1 : 0
   }));
@@ -237,9 +282,11 @@ READB = """() => {
       if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent' && e !== li) { color = bg; break; }
     }
     if (!color) { const bg = getComputedStyle(li).backgroundColor; if (bg !== 'rgba(0, 0, 0, 0)') color = bg; }
-    return { text: norm(li.textContent), color, fs: minFs(li), cls: [li, ...li.querySelectorAll('*')].map((e) => (e.getAttribute('class') || '')).join(' ') };
+    const swEl = li.querySelector('.bl-sw');
+    const swcs = swEl ? getComputedStyle(swEl) : null;
+    return { text: norm(li.textContent), color, fs: minFs(li), rect: R(li), bw: swcs ? parseFloat(swcs.borderTopWidth) : null, bc: swcs ? swcs.borderTopColor : null, cls: [li, ...li.querySelectorAll('*')].map((e) => (e.getAttribute('class') || '')).join(' ') };
   }) : [];
-  const fills = qa('#layer-blocks path').map((p) => ({ key: p.__data__.properties.key, fill: getComputedStyle(p).fill, cls: p.getAttribute('class') }));
+  const fills = qa('#layer-blocks path').map((p, dom) => { const cs = getComputedStyle(p); return { key: p.__data__.properties.key, fill: cs.fill, cls: p.getAttribute('class'), dom, stroke: cs.stroke, sw: parseFloat(cs.strokeWidth), ve: cs.vectorEffect }; });
   const mapEl = q('#map');
   const drawn = (sel) => qa(sel).filter((e) => { for (let x = e; x && x.id !== 'map-svg'; x = x.parentElement) { const cs = getComputedStyle(x); if (cs.display === 'none' || cs.visibility === 'hidden' || x.getAttribute('display') === 'none' || cs.opacity === '0') return false; } return true; }).length;
   const marker = q('#layer-marker');
@@ -273,6 +320,12 @@ READB = """() => {
     headRect: head && vis(head) ? R(head) : null, firstRowRect: firstRow && vis(firstRow) ? R(firstRow) : null,
     waitVisible: vis(msgEl) && norm(msgEl.textContent).includes('区内全体を計算中'),
     rows, order,
+    legendInMap: lg ? !!lg.closest('#map') : null, sourceRect: R(q('#source')),
+    headMsg: vis(q('#headline-msg')) ? norm(q('#headline-msg').textContent) : null,
+    noteLH: note ? parseFloat(getComputedStyle(note).lineHeight) : null,
+    activeId: document.activeElement ? document.activeElement.id : null,
+    ulScroll: q('#blocks-ul') ? q('#blocks-ul').scrollTop : null, scrollY: window.scrollY,
+    hoverRowKey: (q('#blocks-ul .block-row.is-hover') || {dataset: {}}).dataset.key || null,
     legendVisible: vis(lg), legendText: lg ? norm(lg.textContent) : null, legendItems: lgItems, legendRect: lg && vis(lg) ? R(lg) : null, legendFs: lg && vis(lg) ? minFs(lg) : null,
     fills,
     facDrawn: drawn('#layer-facilities circle'), circleDrawn: drawn('#layer-subjective *'), roadDrawn: drawn('#layer-roads path'),
@@ -361,11 +414,14 @@ WATERPT = """() => {
 MAPHL = """() => {
   const h = document.querySelector('#map-svg path.block-highlight');
   const paths = [...document.querySelectorAll('#layer-blocks path')];
+  // 添字は blocks.geojson の順（1段目の面は前に出すので、DOM の順とは違う）
+  const idx = (p) => KotoApp.data.blocks.features.findIndex((f) => f.properties.key === p.__data__.properties.key);
   let hl = null;
   if (h && h.getAttribute('display') !== 'none' && getComputedStyle(h).display !== 'none' && h.getAttribute('d')) {
-    hl = paths.findIndex((p) => p.getAttribute('d') === h.getAttribute('d'));
+    const q = paths.find((p) => p.getAttribute('d') === h.getAttribute('d'));
+    hl = q ? idx(q) : -1;
   }
-  return { hl, hov: paths.map((p, i) => p.classList.contains('is-hover') ? i : -1).filter((i) => i >= 0) };
+  return { hl, hov: paths.filter((p) => p.classList.contains('is-hover')).map(idx) };
 }"""
 SIG_ROWS = """() => [...document.querySelectorAll('#blocks-list button.block-row')].map((b) => { const c = getComputedStyle(b); const li = b.closest('li'); const cl = li ? getComputedStyle(li) : c;
   return [b.getAttribute('class') || '', li ? li.getAttribute('class') || '' : '', c.backgroundColor, c.outlineStyle, c.outlineColor, c.outlineWidth, c.boxShadow, c.borderColor, c.fontWeight, cl.backgroundColor, cl.boxShadow].join('|'); })"""
@@ -535,6 +591,15 @@ def check_state(c, label, minutes, cat_key, sort):
     ok(f"{tag} {label}：行の町丁目名が data-key の町丁目名と一致", not bad, bad[:3])
     ok(f"{tag} {label}：順位は人が住む町丁目の中での届く施設が多い順の順位（同じ中央値は同じ順位、次は飛ばす。{'多い順' if sort == 'desc' else '少ない順'}のときも同じ）。人口 0・「計算できません」の町丁目は順位なし", not bad_rank, bad_rank[:4])
     ok(f"{tag} {label}：値は「中央値（最小〜最大）」の形（人口 0 の町丁目も同じに出す。整数でない中央値は小数第1位まで）、n = 0 は「計算できません」", not bad_val, bad_val[:4])
+    bad_aria = []
+    for row in s["rows"]:
+        i = KEY_INDEX[row["key"]]
+        st = stats[i]
+        rk = "%d位" % d["rank"][i] if i in d["rank"] else "順位なし"
+        want_a = "%s %s %s%s" % (rk, BLOCKS[i]["name"], ("中央値 %s（最小 %d〜最大 %d）" % (fnum(st["median"]), st["min"], st["max"])) if st["n"] else NO_CALC, ROW_ARIA_TAIL)
+        if collapse(row["aria"]) != want_a:
+            bad_aria.append((BLOCKS[i]["name"], row["aria"], want_a))
+    ok(f"{tag} {label}：全 {len(s['rows'])} 行に aria-label（「3位 海辺 中央値 44（最小 40〜最大 51）。選ぶと主観視点に移ります」の形。順位のない行は「順位なし」）が付き、順位・名前・値が独立の計算と一致", not bad_aria and len(s["rows"]) == NB, bad_aria[:2])
     halves = [i for i in d["valid"] if not float(stats[i]["median"]).is_integer()]
     ok(f"{tag} {label}：中央値が整数でない町丁目（{len(halves)} 件）は小数第1位まで書く（例 {'、'.join(fnum(stats[i]['median']) for i in halves[:2]) or '該当なし'}）",
        all(squash(s["rows"][keys.index(BLOCKS[i]['key'])]["text"]).find(fnum(stats[i]["median"]) + "（") >= 0 for i in halves if BLOCKS[i]["key"] in keys), halves[:3])
@@ -545,10 +610,11 @@ def check_state(c, label, minutes, cat_key, sort):
     # ---- 見出し（人が住む町丁目だけで数える）
     lead = "歩いて%d分で届く施設（町丁目ごとの中央値）" % minutes
     num = "%s〜%s" % (fnum(d["minMed"]), fnum(d["maxMed"]))
-    sub = "人が住む %d 町丁目のうち、中央値が 0 の町は %d" % (d["npop"], d["zero"])
+    sub = "人が住む %d 町丁目のうち、中央値が 1 未満は %d" % (d["npop"], d["under1"])
+    UNDER1_SEEN.append((d["under1"], d["zero"]))
     ok(f"{tag} {label}：見出しのリード「{lead}」", s["lead"] is not None and squash(s["lead"]) == squash(lead), s["lead"])
     ok(f"{tag} {label}：見出しの数字は、人が住む町丁目の中央値の最小と最大「{num}」、単位「施設」", s["num"] is not None and squash(s["num"]) == squash(num) and s["unit"] == "施設", (s["num"], s["unit"]))
-    ok(f"{tag} {label}：見出しの下の文「{sub}」（人が住む町丁目の数と、そのうち中央値が 0 の町丁目の数）", s["sub"] is not None and collapse(s["sub"]) == sub, s["sub"])
+    ok(f"{tag} {label}：見出しの下の文「{sub}」（人が住む町丁目の数と、そのうち中央値が 1 未満の町丁目の数。凡例の1段目と同じ範囲）", s["sub"] is not None and collapse(s["sub"]) == sub, s["sub"])
 
     # ---- 凡例と地図の塗り
     check_legend_and_fills(c, label, s, stats, d)
@@ -567,18 +633,31 @@ def check_state(c, label, minutes, cat_key, sort):
 def check_empty(c, label, s):
     tag = c.tag
     ok(f"{tag} {label}：大区分が1つもないときは、一覧の代わりに「{NO_CAT_MSG}」", s["listVisible"] and NO_CAT_MSG in (s["listText"] or "") and len(s["rows"]) == 0, (s["listText"], len(s["rows"])))
-    ok(f"{tag} {label}：大区分が1つもないときの見出しに NaN・undefined が出ない", s["num"] is not None and not re.search(r"NaN|undefined|null", (s["num"] or "") + (s["sub"] or "")), (s["num"], s["sub"]))
+    # 見出しは数字の代わりに案内の文（主観視点で地点が未選択のときと同じ出し方：リード・数字・単位は出ない）
+    ok(f"{tag} {label}：大区分が1つもないときの見出しは、数字の代わりに案内の文「{NO_CAT_MSG}」（リードと数字は出ない。NaN・undefined も出ない）",
+       s["headMsg"] == NO_CAT_MSG and s["lead"] is None and s["figure"] is None and not re.search(r"NaN|undefined|null", (s["headMsg"] or "") + (s["sub"] or "")), (s["headMsg"], s["lead"], s["figure"], s["sub"]))
+    # 地図の町丁目はすべて灰色の面（段階の色でも斜線でもない）。凡例は出さない
+    fills = {f["fill"] for f in s["fills"]}
+    clss = {f["cls"] for f in s["fills"]}
+    g = rgb(next(iter(fills))) if fills else []
+    ok(f"{tag} {label}：大区分が1つもないとき、地図の町丁目（{len(s['fills'])} 件）はすべて同じ灰色の面（class=\"chome choro-na\"。段階の色・斜線はなし）", len(s["fills"]) == NB and len(fills) == 1 and len(g) == 3 and max(g) - min(g) <= 12 and clss == {"chome choro-na"}, (fills, clss))
+    ok(f"{tag} {label}：大区分が1つもないとき、凡例は出さない", not s["legendVisible"], (s["legendVisible"], s["legendText"]))
     check_reading_note(c, label, s)
 
 
 def check_reading_note(c, label, s):
     tag = c.tag
+    mobile = c.page.viewport_size["width"] < 800
+    if not mobile and s["noteRect"] is not None and s["noteLH"]:
+        lines = s["noteRect"]["h"] / s["noteLH"]
+        ok(f"{tag} {label}：一覧の上の注記は 3 行以内（{lines:.2f} 行）", lines <= 3.05, (s["noteRect"]["h"], s["noteLH"]))
     ok(f"{tag} {label}：一覧の見出しは「{LIST_HEAD}」、その下（一覧の上）に読み方と前提の文を常に添える（14px 以上）",
        s["listHead"] == LIST_HEAD and s["noteText"] is not None and squash(s["noteText"]) == squash(READING_NOTE) and s["noteFs"] is not None and s["noteFs"] >= 14
        and s["headRect"] is not None and s["noteRect"] is not None and s["noteRect"]["t"] >= s["headRect"]["b"] - 1
        and (s["firstRowRect"] is None or s["noteRect"]["b"] <= s["firstRowRect"]["t"] + 1), (s["listHead"], s["noteText"], s["noteFs"]))
 
 
+UNDER1_SEEN = []    # (中央値が 1 未満の町丁目の数, 中央値が 0 の町丁目の数)。両者が違う条件が 1 つ以上あれば、「0.5 も数える」確認が効いている
 HALF_SPLIT = []     # 中央値が .5 で、実数のまま区切ると別の段に入る町丁目（整数部で決める規則の確認が、実際に効いた件数。最後に 1 件以上あることを確かめる）
 
 
@@ -589,25 +668,54 @@ def check_legend_and_fills(c, label, s, stats, d):
     na_item = next((x for x in items if NO_CALC in x["text"]), None)
     nopop_item = next((x for x in items if "人口 0" in x["text"]), None)
     levels = [x for x in items if x is not na_item and x is not nopop_item]
-    ok(f"{tag} {label}：凡例（#blocks-legend）が地図の左下にあり、文字は 14px 以上", s["legendVisible"] and s["legendFs"] is not None and s["legendFs"] >= 14 and s["legendRect"] is not None
-       and s["legendRect"]["l"] >= s["mapRect"]["l"] - 0.5 and s["legendRect"]["r"] <= s["mapRect"]["r"] + 0.5 and s["legendRect"]["b"] <= s["mapRect"]["b"] + 0.5 and s["legendRect"]["t"] >= s["mapRect"]["t"] - 0.5
-       and (s["legendRect"]["l"] + s["legendRect"]["r"]) / 2 < (s["mapRect"]["l"] + s["mapRect"]["r"]) / 2 and (s["legendRect"]["t"] + s["legendRect"]["b"]) / 2 > (s["mapRect"]["t"] + s["mapRect"]["b"]) / 2,
-       (s["legendRect"], s["mapRect"], s["legendFs"]))
-    # 範囲の数：1段目「0」（中央値が 1 未満）、残りは 1 から最大値までを4等分（5 未満は 1 件刻みで、ある分の段だけ）
+    mobile = c.page.viewport_size["width"] < 800
+    lr, mr, sr = s["legendRect"], s["mapRect"], s["sourceRect"]
+    if not mobile:
+        ok(f"{tag} {label}：凡例（#blocks-legend）が地図（#map）の中の左下に重なり、文字は 14px 以上", s["legendVisible"] and s["legendInMap"] and s["legendFs"] is not None and s["legendFs"] >= 14 and lr is not None
+           and lr["l"] >= mr["l"] - 0.5 and lr["r"] <= mr["r"] + 0.5 and lr["b"] <= mr["b"] + 0.5 and lr["t"] >= mr["t"] - 0.5
+           and (lr["l"] + lr["r"]) / 2 < (mr["l"] + mr["r"]) / 2 and (lr["t"] + lr["b"]) / 2 > (mr["t"] + mr["b"]) / 2, (lr, mr, s["legendFs"]))
+    else:
+        # 幅 800px 未満：地図に重ねず、地図の下（出典の上）に横に並べる
+        tops = sorted({round(it["rect"]["t"]) // 3 for it in items})
+        ok(f"{tag} {label}：幅 800px 未満では、凡例は地図（#map）に重ならず、地図の下・出典の上にあり（凡例 {lr['t'] if lr else None}〜{lr['b'] if lr else None}、地図の下端 {mr['b']}、出典の上端 {sr['t']}）、文字は 14px 以上",
+           s["legendVisible"] and s["legendInMap"] is False and lr is not None and lr["t"] >= mr["b"] - 0.5 and lr["b"] <= sr["t"] + 0.5 and s["legendFs"] is not None and s["legendFs"] >= 14, (lr, mr, sr, s["legendInMap"]))
+        ok(f"{tag} {label}：幅 800px 未満の凡例は横に並ぶ（{len(items)} 項目が {len(tops)} 行。縦1列ではない）、画面の幅からはみ出さない",
+           len(tops) < len(items) and len(tops) <= 3 and lr is not None and lr["l"] >= -0.5 and lr["r"] <= c.page.viewport_size["width"] + 0.5, (tops, [it["rect"]["t"] for it in items]))
+    # 表記：1段目は「1 未満」、残りは 1 から最大値までを4等分（5 未満は 1 件刻みで、ある分の段だけ）。最後の段の上端は、見出しの数字の上端と同じ値
     exp = legend_ranges(mx)
-    got = []
-    for it in levels:
-        m = re.match(r"^\s*(\d+)\s*(?:〜\s*(\d+))?\s*$", it["text"])   # 凡例の範囲は整数で書く
-        got.append((float(m.group(1)), float(m.group(2)) if m.group(2) else float(m.group(1))) if m else None)
-    fmt_r = lambda r: str(r[0]) if r[0] == r[1] else "%d〜%d" % r
-    ok(f"{tag} {label}：凡例の範囲の数が、人が住む町丁目の中央値の最大 {fnum(mx)} から決めた区切りと一致（期待 {'、'.join(fmt_r(e) for e in exp)}）",
-       got == [(float(a_), float(b_)) for a_, b_ in exp], ([x["text"] for x in levels], exp))
+    want_labels = legend_labels(mx)
+    got_labels = [squash(it["text"]) for it in levels]
+    ok(f"{tag} {label}：凡例の表記が「{'」「'.join(want_labels)}」（1段目は「{LOW_LABEL}」、最後の段の上端 {fnum(mx)} は見出しの数字の上端と同じ。範囲は人が住む町丁目の中央値の最大 {fnum(mx)} から決めた区切り）",
+       got_labels == [squash(x) for x in want_labels], ([it["text"] for it in levels], want_labels))
+    num_hi = (s["num"] or "").split("〜")[-1]
+    ok(f"{tag} {label}：凡例の最後の段の上端（{got_labels[-1].split('〜')[-1] if got_labels else None}）が、見出しの数字の上端（{num_hi}）と同じ値",
+       bool(got_labels) and got_labels[-1].split("〜")[-1] == squash(num_hi), (got_labels, s["num"]))
+    got = [(float(lo), float(hi)) for lo, hi in exp]       # 範囲の整数の端（塗りの段階の確認に使う）
     ok(f"{tag} {label}：凡例に斜線＝「{NOPOP_LEGEND}」{'と、灰色＝「' + NO_CALC + '」' if d['na'] else '（「' + NO_CALC + '」は該当する町丁目がないので出さない）'}",
        nopop_item is not None and NOPOP_LEGEND in nopop_item["text"] and "is-nopop" in nopop_item["cls"] and ((na_item is not None) == bool(d["na"])), [x["text"] for x in items])
     cols = [rgb(it["color"]) for it in levels]
     mono = len(cols) >= 1 and all(len(x) == 3 for x in cols) and all(lum(cols[i]) > lum(cols[i + 1]) for i in range(len(cols) - 1))
     green = all(x[1] >= x[0] and x[1] >= x[2] for x in cols if len(x) == 3)
     ok(f"{tag} {label}：凡例の色は緑の濃淡で、段階が上がるほど濃く、1段目は白に近い色（明るさ {lum(cols[0]) if cols else 0:.2f}）", mono and green and bool(cols) and lum(cols[0]) >= 0.85, [it["color"] for it in levels])
+    # 色の濃さ：2〜5段目は白に対して 1.5 以上、隣り合う段どうしで 1.3 以上（1段目は縁取りで見分ける）
+    dark = cols[1:]
+    cw = [contrast(x, WHITE) for x in dark]
+    ca = [contrast(dark[i], dark[i + 1]) for i in range(len(dark) - 1)]
+    if dark:
+        ok(f"{tag} {label}：2段目以降の色は、白に対して 1.5 以上（{'、'.join('%.2f' % v for v in cw)}）、隣り合う段どうしで 1.3 以上（{'、'.join('%.2f' % v for v in ca) or '段は1つ'}）のコントラスト比",
+           all(v >= 1.5 for v in cw) and all(v >= 1.3 for v in ca), (cw, ca))
+    # 1段目：濃い緑の縁取り（画面上で 1.5px 以上）。凡例の見本にも縁取り。隣の面の白い縁に隠れないよう、ほかの面より後に描く
+    low = [f for f in s["fills"] if "choro-0" in (f["cls"] or "").split()]
+    if low:
+        sc = rgb(low[0]["stroke"])
+        bad_stroke = [f["key"] for f in low if rgb(f["stroke"]) != sc or f["sw"] < 1.5 or f["ve"] != "non-scaling-stroke"]
+        ok(f"{tag} {label}：中央値が 1 未満の町丁目（{len(low)} 件）に、濃い緑の縁取り（{low[0]['stroke']}、画面上で {low[0]['sw']}px。白に対するコントラスト比 {contrast(sc, WHITE):.1f}、1.5px 以上、拡大しても変わらない non-scaling-stroke）",
+           len(sc) == 3 and sc[1] >= sc[0] and sc[1] >= sc[2] and contrast(sc, WHITE) >= 7 and not bad_stroke, (low[0]["stroke"], low[0]["sw"], bad_stroke[:3]))
+        first_low = min(f["dom"] for f in low)
+        last_other = max([f["dom"] for f in s["fills"] if "choro-0" not in (f["cls"] or "").split()] or [-1])
+        ok(f"{tag} {label}：1段目の面は、ほかの面より後（前面）に描かれる（隣の面の白い縁に縁取りが隠れない。最初の1段目 {first_low} > 最後のほかの面 {last_other}）", first_low > last_other, (first_low, last_other))
+        sw0 = next((it for it in levels if it["text"].strip() == LOW_LABEL), None)
+        ok(f"{tag} {label}：凡例の1段目の見本にも濃い緑の縁取り（{sw0['bw'] if sw0 else None}px、{sw0['bc'] if sw0 else None}）", sw0 is not None and sw0["bw"] is not None and sw0["bw"] >= 1.5 and rgb(sw0["bc"]) == sc, sw0)
     # 地図の塗り：人が住む町丁目は、中央値の段階の凡例の色。人口 0 は斜線（class is-nopop）。n = 0 は灰色
     fills = {f["key"]: f["fill"] for f in s["fills"]}
     clss = {f["key"]: f["cls"] or "" for f in s["fills"]}
@@ -677,6 +785,42 @@ def check_bars(c, label, s, stats, d):
             n_ok += 1
     tracks = {round(b["track"]["w"], 1) for b in bars if b["track"]}
     ok(f"{tag} {label}：横棒は中央値の長さ、その上に最小〜最大の線（横軸は 0 から全町丁目（人口 0 も含む）の「最大」の最大値 {axis} まで。{n_ok} 行を寸法で確認、棒の入れ物の幅は全行で同じ {sorted(tracks)}）", not probs and len(tracks) <= 1, probs[:4])
+
+
+# ---------------------------------------------------------------- スクリーンショットの画素での確認
+
+def check_pixels(c):
+    """中央値が 1 未満の町丁目（有明三丁目・四丁目、青海二丁目。地図の南側で、白い海と背景に囲まれる）が、投影の画面でも見分けられること。
+    町丁目の外接矩形（周囲 4px）の画素を数え、縁取りの濃い緑（#14452a に近い色）の画素が、外周の長さに見合うだけあること、
+    その縁取りと、白（背景・海）や面の薄い緑とが、画素の色でも十分に違うこと"""
+    page, tag = c.page, c.tag
+    c.set_cats("all")
+    c.set_minutes(10)
+    c.set_sort("desc")
+    page.evaluate("window.scrollTo(0, 0); document.activeElement && document.activeElement.blur()")
+    page.mouse.move(2, 2)
+    c.settle(400)
+    r, stats, d = c.ref()
+    edge = np.array([0x14, 0x45, 0x2a], dtype=float)
+    for name in NAMED_LOW:
+        i = NAME_INDEX[name]
+        key = BLOCKS[i]["key"]
+        is_low = stats[i]["n"] > 0 and stats[i]["median"] < 1
+        box = page.evaluate("""(key) => { const p = [...document.querySelectorAll('#layer-blocks path')].find((q) => q.__data__.properties.key === key);
+          const r = p.getBoundingClientRect(); const sb = document.getElementById('map-svg').getBoundingClientRect();
+          return { l: Math.max(r.left, sb.left), t: Math.max(r.top, sb.top), r: Math.min(r.right, sb.right), b: Math.min(r.bottom, sb.bottom), cls: p.getAttribute('class'), len: p.getTotalLength() * KotoApp.getTransform().k }; }""", key)
+        x0, y0 = max(0, int(box["l"]) - 4), max(0, int(box["t"]) - 4)
+        x1, y1 = int(box["r"]) + 4, int(box["b"]) + 4
+        png = page.screenshot(clip={"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0})
+        im = np.array(Image.open(io.BytesIO(png)).convert("RGB"), dtype=float)
+        dist = np.sqrt(((im - edge) ** 2).sum(axis=2))
+        n_edge = int((dist < 40).sum())
+        w_, h_ = x1 - x0, y1 - y0
+        white_n = int(((im > 250).all(axis=2)).sum())
+        ok(f"{tag} 画素：{name}（中央値 {fnum(stats[i]['median'])}、class={box['cls']}）は濃い緑の縁取りの画素が {n_edge} 個（面の外周の長さ {box['len']:.0f}px の 0.8 倍以上。縁取りは 2px の太さ）で、白い画素もあり（{white_n}）、縁取りと白の画素のコントラスト比は {contrast(list(edge), WHITE):.1f}",
+           is_low and "choro-0" in box["cls"] and n_edge >= 0.8 * box["len"] and white_n > 0, (n_edge, box["len"], w_, h_, white_n))
+        if name == NAMED_LOW[0]:
+            Image.open(io.BytesIO(png)).save(SHOTS + f"check-{tag}-pixels-{name}.png")
 
 
 # ---------------------------------------------------------------- 画面の構成
@@ -751,12 +895,14 @@ def run(p, w, h, tag):
     c.set_minutes(10)
     c.set_sort("desc")
     c.settle(300)
+    check_pixels(c)
 
     # ---- 一覧の枠：幅 800px 以上ではパネルの残りの高さの中でスクロール、未満ではページ全体のスクロール
     lb = page.evaluate(LISTBOX)
     if not mobile:
         ok(f"{tag} 一覧はパネルの残りの高さの中でスクロール（枠 {lb.get('box')}）、パネルとページはスクロールしない、全体が見える行 {lb.get('fullyVisible')}",
            lb.get("box") is not None and lb["box"]["sh"] > lb["box"]["ch"] + 1 and lb["panel"]["sh"] <= lb["panel"]["ch"] + 1 and lb["doc"]["sh"] <= lb["doc"]["ih"] + 1 and lb["fullyVisible"] >= 1, lb)
+        ok(f"{tag} 一覧が 6 行以上、全体が見える（{lb.get('fullyVisible')} 行。一覧の上の注記が 3 行以内のときの、枠の高さ {lb['box']['ch'] if lb.get('box') else None}px）", lb.get("fullyVisible", 0) >= 6, lb)
     else:
         ok(f"{tag} 幅 800px 未満では、一覧は入れ子にスクロールせず、ページ全体のスクロールで読める（枠 {lb.get('box')}、ページの高さ {lb['doc']['sh']}、画面 {lb['doc']['ih']}）",
            lb.get("box") is None and lb["doc"]["sh"] > lb["doc"]["ih"] and lb["panel"]["oy"] != "auto" or (lb.get("box") is None and lb["doc"]["sh"] > lb["doc"]["ih"]), lb)
@@ -872,6 +1018,38 @@ def check_hover(c, mobile):
         ok(f"{tag} 地図の {BLOCKS[idx]['name']} にカーソルを重ねると、その町丁目の縁が強調される", m["hl"] == idx, m)
     c.shot("hover-map-block")
     page.mouse.move(2, 2)
+    c.settle(150)
+    # 地図の町丁目にカーソルを重ねても、一覧はスクロールしない（行の強調だけ）。一覧の先頭を見せておき、一覧の外（下のほう）の町丁目の上でカーソルを動かす
+    page.evaluate("window.scrollTo(0, 0); document.getElementById('blocks-ul').scrollTop = 0")
+    c.settle(150)
+    rows_now = c.read()["rows"]
+    far = rows_now[d["npop"] - 3]["key"]            # 人が住む町丁目の並びの終わり近く（一覧の枠の外）
+    far_i = KEY_INDEX[far]
+    pt = page.evaluate(SCREENPT, far)
+    ok(f"{tag} 一覧の外にある行の町丁目（{BLOCKS[far_i]['name']}）の上にカーソルを置ける点がある", pt is not None, pt)
+    if pt:
+        page.mouse.move(pt["x"] - 30, pt["y"] - 20)
+        page.mouse.move(pt["x"], pt["y"], steps=12)       # 実際にカーソルを動かす（movementX/Y が 0 でない）
+        page.mouse.move(pt["x"] + 2, pt["y"] + 1, steps=4)
+        c.settle(250)
+        s2 = c.read()
+        m2 = page.evaluate(MAPHL)
+        ok(f"{tag} 地図の {BLOCKS[far_i]['name']}（一覧の外の行）にカーソルを動かしても、一覧はスクロールしない（一覧の scrollTop {s2['ulScroll']}、ページの scrollY {s2['scrollY']}）が、その行は強調される（{s2['hoverRowKey']}）",
+           s2["ulScroll"] == 0 and s2["scrollY"] == 0 and s2["hoverRowKey"] == far and m2["hl"] == far_i, (s2["ulScroll"], s2["scrollY"], s2["hoverRowKey"], m2))
+        # 一覧が少しスクロールされた状態でも、カーソルを動かすだけでは位置が変わらない
+        page.evaluate("document.getElementById('blocks-ul').scrollTop = 120")
+        c.settle(100)
+        pt2 = page.evaluate(SCREENPT, rows_now[1]["key"])
+        if pt2:
+            page.mouse.move(pt2["x"] - 25, pt2["y"] - 15)
+            page.mouse.move(pt2["x"], pt2["y"], steps=10)
+            c.settle(200)
+            s3 = c.read()
+            expect_ul = page.evaluate("document.getElementById('blocks-ul').scrollTop")
+            ok(f"{tag} 一覧を 120px スクロールした状態で、地図の別の町丁目にカーソルを動かしても、一覧の位置は変わらない（scrollTop {expect_ul}）",
+               (expect_ul == 120) if not mobile else (s3["scrollY"] == 0), (expect_ul, s3["scrollY"]))
+        page.evaluate("document.getElementById('blocks-ul').scrollTop = 0")
+    page.mouse.move(2, 2)
     c.settle(200)
     s = c.read()
     ok(f"{tag} カーソルを外すと、ツールチップと行・地図の強調が消える", not s["tooltipVisible"] and page.evaluate(SIG_ROWS) == base_rows and page.evaluate(MAPHL)["hl"] is None, s["tooltipText"])
@@ -916,6 +1094,11 @@ def check_click_to_subjective(c, mobile):
     s = c.read()
     pt = s["point"] or {}
     ok(f"{tag} 行にフォーカスして Enter（{blk['name']}）：主観視点へ移り、地点がその町丁目の代表点", s["view"] == "subjective" and abs(pt.get("lon", 0) - blk["cx"]) < 1e-9 and abs(pt.get("lat", 0) - blk["cy"]) < 1e-9, (s["view"], pt))
+    ok(f"{tag} 行を Enter で選んで主観視点へ移ったとき、フォーカスは切り替えの「主観視点」ボタン（id=btn-subjective。実際は {s['activeId']}）にある", s["activeId"] == "btn-subjective", s["activeId"])
+    page.keyboard.press("Tab")
+    nxt = page.evaluate("document.activeElement && document.activeElement.id")
+    ok(f"{tag} そこから Tab を押すと、次は「町丁目の比較」ボタン（切り替えの順）に進む（実際は {nxt}）", nxt == "btn-blocks", nxt)
+    page.evaluate("document.activeElement && document.activeElement.blur()")
     page.keyboard.press("3")
     c.settle(900)
     # 地図の町丁目のクリック
@@ -1051,6 +1234,50 @@ def check_return(c, head_over, cam_over):
     ok(f"{tag} 「俯瞰視点」ボタンで戻ると帯・凡例が消える", s["view"] == "overview" and not s["barVisible"] and not s["legendVisible"], (s["view"], s["barVisible"], s["legendVisible"]))
 
 
+# ---------------------------------------------------------------- 凡例の置き場所（幅 800px の境）
+
+def check_legend_breakpoint(p):
+    """幅 799px では凡例は地図の下（出典の上）に横に並び、幅 800px では地図の左下に重なる。画面の幅を変えると入れ替わる"""
+    tag = "bp"
+    for w, h, narrow in ((799, 900, True), (800, 900, False)):
+        b, page, reqs = open_page(p, w, h, f"{tag}{w}")
+        c = Ctx(page, f"{tag}{w}")
+        page.keyboard.press("3")
+        c.settle(900)
+        page.evaluate("window.scrollTo(0, 0)")
+        c.settle(150)
+        s = c.read()
+        lr, mr, sr = s["legendRect"], s["mapRect"], s["sourceRect"]
+        if narrow:
+            tops = sorted({round(it["rect"]["t"]) // 3 for it in s["legendItems"]})
+            ok(f"{tag} 幅 {w}px：凡例は地図に重ならず（地図の外）、地図の下（{lr['t'] if lr else None} >= 地図の下端 {mr['b']:.0f}）・出典の上（{lr['b'] if lr else None} <= {sr['t']:.0f}）に、横に並ぶ（{len(s['legendItems'])} 項目が {len(tops)} 行）",
+               s["legendVisible"] and s["legendInMap"] is False and lr["t"] >= mr["b"] - 0.5 and lr["b"] <= sr["t"] + 0.5 and len(tops) < len(s["legendItems"]), (lr, mr, sr, tops))
+            page.screenshot(path=SHOTS + f"check-{tag}{w}-legend.png")
+        else:
+            ok(f"{tag} 幅 {w}px：凡例は地図の中の左下に重なる", s["legendVisible"] and s["legendInMap"] is True and lr["l"] >= mr["l"] - 0.5 and lr["b"] <= mr["b"] + 0.5 and (lr["t"] + lr["b"]) / 2 > (mr["t"] + mr["b"]) / 2, (lr, mr))
+        b.close()
+    # 画面の幅を変えたとき（町丁目の比較の視点のまま）
+    b, page, reqs = open_page(p, 1280, 720, f"{tag}resize")
+    c = Ctx(page, f"{tag}resize")
+    page.keyboard.press("3")
+    c.settle(900)
+    seq = []
+    for w, h in ((1280, 720), (700, 900), (1280, 720)):
+        page.set_viewport_size({"width": w, "height": h})
+        c.settle(700)
+        page.evaluate("window.scrollTo(0, 0)")
+        s = c.read()
+        seq.append((w, s["legendInMap"], s["legendVisible"]))
+    ok(f"{tag} 画面の幅を 1280 → 700 → 1280 に変えると、凡例は 地図の中 → 地図の外 → 地図の中 と入れ替わり、いつも表示される", seq == [(1280, True, True), (700, False, True), (1280, True, True)], seq)
+    # 町丁目の比較から出ると、どちらの置き場所でも凡例は消える
+    page.set_viewport_size({"width": 700, "height": 900})
+    c.settle(500)
+    page.keyboard.press("1")
+    c.settle(700)
+    ok(f"{tag} 幅 700px で俯瞰視点へ戻ると、地図の外に置かれた凡例も消える", not c.read()["legendVisible"], c.read()["legendVisible"])
+    b.close()
+
+
 # ---------------------------------------------------------------- 「計算できません」の町丁目
 
 def check_na(p):
@@ -1168,7 +1395,9 @@ with sync_playwright() as p:
     run(p, 390, 844, "sp")
     check_na(p)
     check_computing(p)
+    check_legend_breakpoint(p)
 
+ok("見出しの下の文は、中央値が 0 の町丁目ではなく、中央値が 1 未満の町丁目（0.5 も入る）を数えている：両者が違う条件が 1 つ以上ある（%d 件）" % sum(1 for a_, b_ in UNDER1_SEEN if a_ != b_), any(a_ != b_ for a_, b_ in UNDER1_SEEN), sorted(set(UNDER1_SEEN))[:6])
 amb = sorted({(a_[2], a_[3]) for a_ in HALF_SPLIT})
 print("INFO 中央値が .5 で、実数のまま区切ると別の段になるが、整数部で決める規則どおりに塗られていた町丁目（延べ %d 件、%d 通り）：%s" % (len(HALF_SPLIT), len(amb), amb[:8]))
 ok("中央値が .5 で、実数のまま区切ると別の段に入る町丁目が条件の中に 1 件以上あり、すべて整数部（切り捨て）の段に塗られている（13.5 は「1〜13」の段）", len(HALF_SPLIT) > 0, len(HALF_SPLIT))

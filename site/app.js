@@ -99,6 +99,7 @@
   const BLOCK_NA_TEXT = '計算できません';     // 町丁目内に計算できる地点（gridReach.ok = 1 の格子点）が1つもないとき
   const BLOCK_LEVELS = 5;                    // 中央値の塗り分けの段階
   const BLOCK_FEW_MAX = 5;                   // 人が住む町丁目の中央値の最大値がこれ未満のときは 1 件刻み
+  const BLOCK_LOW_TEXT = '1 未満';             // 凡例の1段目（中央値が 1 未満）
   const BLOCK_NOPOP_TEXT = '人口 0（順位なし）';   // 凡例の斜線の見本
   const CATS_NONE_TEXT = '大区分を1つ以上選ぶと、比較を表示します';
   const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
@@ -296,14 +297,7 @@
         const info = infoFor(d, false);
         showTooltip(event, info.title, info.sub);
       })
-      .on('pointermove', (event, d) => {
-        moveTooltip(event);
-        // ポインタが実際に動いたときだけ、一覧を動かす（動かしていないのに、再描画で面の位置が変わって重なっただけのときは、一覧のスクロールを変えない）
-        if (state.view === 'blocks' && movedBy(event)) {
-          const row = document.querySelector('#blocks-ul .block-row[data-key="' + d.properties.key + '"]');
-          if (row) scrollRowIntoView(row, false);
-        }
-      })
+      .on('pointermove', (event) => moveTooltip(event))
       .on('pointerleave', function () {
         d3.select(this).classed('is-hover', false);
         if (!tooltipPinned) hideTooltip();
@@ -328,19 +322,12 @@
           const idx = blockIndexByKey.get(d.properties.key);
           const t = blockTooltipText(idx);
           showTooltip(event, d.properties.name, t);
-          highlightBlock(idx, movedBy(event) ? 'map' : null);
+          highlightBlock(idx);          // 一覧の同じ行を強調するだけで、一覧はスクロールしない
         } else {
           showTooltip(event, d.properties.name, '人口 ' + fmt(d.properties.pop) + ' 人');
         }
       })
-      .on('pointermove', (event, d) => {
-        moveTooltip(event);
-        // ポインタが実際に動いたときだけ、一覧を動かす（動かしていないのに、再描画で面の位置が変わって重なっただけのときは、一覧のスクロールを変えない）
-        if (state.view === 'blocks' && movedBy(event)) {
-          const row = document.querySelector('#blocks-ul .block-row[data-key="' + d.properties.key + '"]');
-          if (row) scrollRowIntoView(row, false);
-        }
-      })
+      .on('pointermove', (event) => moveTooltip(event))
       .on('pointerleave', function () {
         d3.select(this).classed('is-hover', false);
         if (!tooltipPinned) hideTooltip();
@@ -1473,8 +1460,9 @@
   const fmtBlockValue = (r) => fmtMedian(r.median) + '（' + r.min + '〜' + r.max + '）';
 
   // 中央値の塗り分けの区切り（人が住む町丁目の中央値で決める）：
-  //   1段目は中央値が 1 未満（0 と 0.5）。残りの4段は、1 から最大値（maxMedian）までを4等分。最大値が 5 未満のときは 1 件刻みで、ある分の段だけ。
-  //   凡例は整数の範囲で書くので、中央値は整数部（小数 .5 は切り捨て）で段階に入れる。段階 i は整数 lo〜hi
+  //   1段目は中央値が 1 未満（0 と 0.5）で、凡例は「1 未満」。残りの4段は、1 から最大値（maxMedian）までを4等分。最大値が 5 未満のときは 1 件刻みで、ある分の段だけ。
+  //   凡例は整数の範囲で書くので、中央値は整数部（小数 .5 は切り捨て）で段階に入れる。段階 i は整数 lo〜hi。
+  //   最後の段の上端は、見出しの数字の上端と同じ値（maxMedian。小数 .5 のときは小数のまま）で書く（「72〜94.5」）
   function blockBins(maxMedian) {
     const top = Math.floor(maxMedian + 1e-9);
     const bins = [{ lo: 0, hi: 0 }];
@@ -1489,13 +1477,17 @@
         }
       }
     }
-    for (const b of bins) b.label = b.lo === b.hi ? String(b.lo) : b.lo + '〜' + b.hi;
+    bins.forEach((b, k) => {
+      if (k === 0) { b.label = BLOCK_LOW_TEXT; return; }
+      const hiText = k === bins.length - 1 ? fmtMedian(maxMedian) : String(b.hi);
+      b.label = String(b.lo) === hiText ? hiText : b.lo + '〜' + hiText;
+    });
     return bins;
   }
 
   // 町丁目ごとの値（いまの条件）。格子点ごとの計算が終わるまで null。
   // 分数・絞り込み・gridReach が変わったときだけ計算し直す（blockStats は町丁目の数 155 の配列。1ミリ秒前後）。
-  // 返す値：{key, gridReach, stats, rows, orders, bins, minMedian, maxMedian, axisMax, zero, zeroNames, total, validCount, noPopCount, naCount, maskCount}
+  // 返す値：{key, gridReach, stats, rows, orders, bins, minMedian, maxMedian, axisMax, under1, under1Names, total, validCount, noPopCount, naCount, maskCount}
   //   stats = KotoWalk.blockStats の結果 {n, min, median, max}（町丁目の順は blocks.geojson と同じ）
   //   rows[i] = {i, key, name, pop, n, valid, kind, min, median, max, rank, level}
   //     valid = 計算できる地点が1つ以上。kind = 'pop'（人が住む町丁目：人口 1 以上で valid）| 'nopop'（人口 0）| 'na'（人口 1 以上で計算できない）
@@ -1536,14 +1528,14 @@
       const lv = bins.findIndex((b) => f <= b.hi);
       r.level = lv < 0 ? bins.length - 1 : lv;
     }
-    const zeroRows = living.filter((r) => r.median === 0);
+    const lowRows = living.filter((r) => r.median < 1);       // 中央値が 1 未満（凡例の1段目）
     const validAll = rows.filter((r) => r.valid);
     blocksCache = {
       key, gridReach: walk.gridReach, stats, rows,
       orders: { desc: desc.map((r) => r.i), asc: asc.map((r) => r.i), nopop: nopop.map((r) => r.i), na: na.map((r) => r.i) },
       bins, minMedian, maxMedian,
       axisMax: validAll.length ? d3.max(validAll, (r) => r.max) : 0,       // 横棒の横軸は 0 から、全町丁目（人口 0 も含む）の「最大」の最大値まで
-      zero: zeroRows.length, zeroNames: zeroRows.map((r) => r.name),
+      under1: lowRows.length, under1Names: lowRows.map((r) => r.name),
       total: rows.length, validCount: living.length, noPopCount: nopop.length, naCount: na.length,
       maskCount: mask.reduce((a, v) => a + v, 0)
     };
@@ -1578,9 +1570,6 @@
     return '中央値 ' + fmtMedian(r.median) + ' 施設（最小 ' + r.min + '〜最大 ' + r.max + '）\n' + pop;
   }
 
-  // ポインタが実際に動いた（movementX/Y が 0 でない）イベントか。ポインタが止まっていても、再描画で下の要素が変わると pointerenter が届く（そのときの movement は 0）
-  function movedBy(event) { return !!(event.movementX || event.movementY); }
-
   // 一覧の行を、スクロールする枠の中で見える位置に動かす（center = true は枠の中央へ）。幅 800px 未満は一覧がページ全体のスクロールなので動かさない
   function scrollRowIntoView(row, center) {
     if (!row || narrow.matches) return;
@@ -1592,25 +1581,24 @@
     else if (r.bottom > u.bottom) ul.scrollTop += r.bottom - u.bottom;
   }
 
-  // 町丁目の強調：地図の縁と一覧の行を同時に。idx = null で消す。source = 'map' のときは、一覧の行が見える位置まで一覧を動かす
-  function highlightBlock(idx, source) {
+  // 町丁目の強調：地図の縁と一覧の行を同時に。idx = null で消す。一覧はスクロールしない（カーソルが地図を横切るたびに一覧が動かないように）
+  function highlightBlock(idx) {
     document.querySelectorAll('#blocks-ul .block-row.is-hover').forEach((e) => e.classList.remove('is-hover'));
     if (highlightSel) highlightSel.attr('display', 'none');
     if (idx == null || idx < 0 || state.view !== 'blocks' || !data.blocks) return;
     highlightSel.attr('d', path(data.blocks.features[idx])).attr('display', null);
     const row = document.querySelector('#blocks-ul .block-row[data-index="' + idx + '"]');
-    if (row) {
-      row.classList.add('is-hover');
-      if (source === 'map') scrollRowIntoView(row, false);
-    }
+    if (row) row.classList.add('is-hover');
   }
 
   // その町丁目の代表点（cx, cy）を地点にして主観視点へ（地図の面のクリックと、一覧の行のクリックで共通）
-  function selectBlock(idx) {
+  // byKeyboard = true（行を Enter・Space で選んだとき）は、押したボタンが消えるので、フォーカスを切り替えの「主観視点」ボタンに移す
+  function selectBlock(idx, byKeyboard) {
     if (idx == null || idx < 0 || !data.blocks) return;
     const p = data.blocks.features[idx].properties;
     clearHover();
     setPoint({ lon: p.cx, lat: p.cy, preset: p.name }, { switchToSubjective: true });
+    if (byKeyboard) $('btn-subjective').focus({ preventScroll: true });
   }
 
   // 町丁目の比較から出るとき：塗り分け・凡例・一覧を片づける
@@ -1620,7 +1608,7 @@
     blocksListKey = null;
     blocksListSort = null;
     if (blocksPainted) {
-      blockSel.attr('class', 'chome');
+      blockSel.attr('class', 'chome').order();       // 1段目の面を前に出していたので、blocks.geojson の順に戻す
       blocksPainted = false;
     }
   }
@@ -1636,18 +1624,33 @@
 
     // 町丁目の面を中央値の5段階で塗り分ける（色は CSS の choro-0〜4）。計算できない町丁目は灰色（choro-na）。計算中はすべて灰色
     const b = computeBlocks();
+    // 大区分が1つも選ばれていないとき（b.maskCount = 0）は、比較する値がないので、すべて灰色の面（斜線もなし）で凡例は出さない
+    const none = !b || b.maskCount === 0;
     // 人口 0 の町丁目は灰色の面に斜線（is-nopop）。計算できない町丁目は灰色（choro-na）
     blockSel.attr('class', (d, i) => {
-      if (!b) return 'chome choro-na';
+      if (none) return 'chome choro-na';
       const r = b.rows[i];
       return r.kind === 'nopop' ? 'chome is-nopop' : (r.kind === 'pop' ? 'chome choro-' + r.level : 'chome choro-na');
     });
+    // 1段目（濃い緑の縁取り）は、隣の面の白い縁に隠れないよう前に出す
+    blockSel.filter('.choro-0').raise();
     blocksPainted = true;
-    renderBlocksLegend(b);
+    renderBlocksLegend(none ? null : b);
+  }
+
+  // 凡例の置き場所：幅 800px 以上は地図の左下に重ねる。幅 800px 未満は地図の下（出典の上）に横に並べる
+  function placeBlocksLegend() {
+    const box = $('blocks-legend'), map = $('map');
+    if (narrow.matches) {
+      if (box.parentNode !== map.parentNode) map.parentNode.insertBefore(box, $('source'));
+    } else if (box.parentNode !== map) {
+      map.insertBefore(box, $('map-status'));
+    }
   }
 
   function renderBlocksLegend(b) {
     const box = $('blocks-legend');
+    placeBlocksLegend();
     if (!b) { box.hidden = true; return; }
     box.hidden = false;
     const ul = el('ul', 'bl-items');
@@ -1682,9 +1685,11 @@
       showHeadlineMessage(walk.error, 'is-error');
     } else if (!b) {
       showHeadline(lead, '—', '');
+    } else if (b.maskCount === 0) {
+      showHeadlineMessage(CATS_NONE_TEXT);          // 大区分が1つも選ばれていないとき：数字の代わりに案内（主観視点で地点が未選択のときと同じ出し方）
     } else {
       showHeadline(lead, b.validCount ? fmtMedian(b.minMedian) + '〜' + fmtMedian(b.maxMedian) : '—',
-        '人が住む ' + fmt(b.validCount) + ' 町丁目のうち、中央値が 0 の町は ' + fmt(b.zero));
+        '人が住む ' + fmt(b.validCount) + ' 町丁目のうち、中央値が 1 未満は ' + fmt(b.under1));
     }
     renderBlocksList(b, entering);
   }
@@ -1738,6 +1743,8 @@
       btn.type = 'button';
       btn.dataset.key = r.key;
       btn.dataset.index = String(i);
+      btn.setAttribute('aria-label', (r.kind === 'pop' ? r.rank + '位' : '順位なし') + ' ' + r.name + ' ' +
+        (r.valid ? '中央値 ' + fmtMedian(r.median) + '（最小 ' + r.min + '〜最大 ' + r.max + '）' : BLOCK_NA_TEXT) + '。選ぶと主観視点に移ります');
       if (!r.valid) btn.classList.add('is-na');
       if (r.kind === 'nopop') btn.classList.add('is-nopop');
       if (i === cur) { btn.classList.add('is-current'); btn.setAttribute('aria-current', 'true'); }
@@ -1795,12 +1802,12 @@
     const rowOf = (ev) => (ev.target.closest ? ev.target.closest('.block-row') : null);
     ul.addEventListener('click', (ev) => {
       const row = rowOf(ev);
-      if (row) selectBlock(+row.dataset.index);
+      if (row) selectBlock(+row.dataset.index, ev.detail === 0);     // detail 0 = Enter・Space によるクリック
     });
     // 行にカーソルを重ねる・フォーカスすると、地図の同じ町丁目を強調する
     ul.addEventListener('mouseover', (ev) => {
       const row = rowOf(ev);
-      if (row && !row.classList.contains('is-hover')) highlightBlock(+row.dataset.index, 'list');
+      if (row && !row.classList.contains('is-hover')) highlightBlock(+row.dataset.index);
     });
     ul.addEventListener('mouseout', (ev) => {
       const row = rowOf(ev);
@@ -1808,7 +1815,7 @@
     });
     ul.addEventListener('focusin', (ev) => {
       const row = rowOf(ev);
-      if (row) highlightBlock(+row.dataset.index, 'list');
+      if (row) highlightBlock(+row.dataset.index);
     });
     ul.addEventListener('focusout', (ev) => {
       if (rowOf(ev)) highlightBlock(null);
@@ -1969,6 +1976,7 @@
       setPoint({ lon: ll[0], lat: ll[1], preset: null }, { switchToSubjective: true });
     });
 
+    narrow.addEventListener('change', placeBlocksLegend);       // 町丁目の比較の凡例：幅 800px の境で、地図の上と地図の下を入れ替える
     $('zoom-in').addEventListener('click', () => zoomBy(1.6));
     $('zoom-out').addEventListener('click', () => zoomBy(1 / 1.6));
     $('zoom-reset').addEventListener('click', () => applyCamera(true));   // 俯瞰：区全体、主観：地点と円が収まる表示
