@@ -851,6 +851,64 @@
     return { below: below / sum, equal: equal / sum };
   }
 
+  /**
+   * 町丁目ごとに、その町丁目の ok = 1 の格子点の counts（countReach の結果）をまとめる。
+   * 返す配列の長さはどれも blockCount（町丁目の数）。格子点が1つもない町丁目も n = 0 として含める。
+   * n: ok = 1 の格子点の数。min・max: 最小と最大。
+   * median: n が奇数のときは小さい順に並べた中央の値、偶数のときは中央の2つの平均（小数 .5 になることがある）。
+   * n = 0 の町丁目は min・median・max が NaN。ok = 0 の点は数えない。入力は書き換えない。
+   * grid.block が 0 以上 blockCount 未満でないとき、ok・counts の長さが格子点の数と合わないときは RangeError。
+   */
+  function blockStats(grid, ok, counts, blockCount) {
+    if (!grid || !grid.block || !grid.lon) throw new TypeError('blockStats: grid に lon と block が必要です');
+    var np = grid.lon.length;
+    if (!ok || ok.length !== np) {
+      throw new RangeError('blockStats: ok の長さが格子点の数（' + np + '）と合いません');
+    }
+    if (!counts || counts.length !== np) {
+      throw new RangeError('blockStats: counts の長さが格子点の数（' + np + '）と合いません');
+    }
+    if (!(blockCount >= 0) || Math.floor(blockCount) !== blockCount) {
+      throw new TypeError('blockStats: blockCount は 0 以上の整数にしてください（' + blockCount + '）');
+    }
+    var block = grid.block;
+    var n = new Int32Array(blockCount);
+    var i;
+    for (i = 0; i < np; i++) {
+      var b = block[i];
+      if (!(b >= 0 && b < blockCount)) {
+        throw new RangeError('blockStats: 格子点 ' + i + ' の町丁目の番号（' + b + '）が町丁目の数（' + blockCount + '）に収まりません');
+      }
+      if (ok[i]) n[b]++;
+    }
+    // 町丁目ごとの値を、並べ替えのために 1 本の配列（CSR 形式）に集める。
+    var start = new Int32Array(blockCount + 1);
+    for (i = 0; i < blockCount; i++) start[i + 1] = start[i] + n[i];
+    var vals = new Float64Array(start[blockCount]);
+    var fill = start.slice(0, blockCount);
+    for (i = 0; i < np; i++) {
+      if (ok[i]) vals[fill[block[i]]++] = counts[i];
+    }
+    var minOut = new Float64Array(blockCount);
+    var medOut = new Float64Array(blockCount);
+    var maxOut = new Float64Array(blockCount);
+    for (var k = 0; k < blockCount; k++) {
+      var cnt = n[k];
+      if (cnt === 0) {
+        minOut[k] = NaN;
+        medOut[k] = NaN;
+        maxOut[k] = NaN;
+        continue;
+      }
+      var part = vals.subarray(start[k], start[k + 1]);
+      part.sort(); // 型付き配列の sort は数値の昇順
+      minOut[k] = part[0];
+      maxOut[k] = part[cnt - 1];
+      medOut[k] = (cnt & 1) ? part[(cnt - 1) >> 1] : (part[cnt / 2 - 1] + part[cnt / 2]) / 2;
+    }
+    return { n: n, min: minOut, median: medOut, max: maxOut };
+  }
+
   return {
     M_PER_DEG_LON: M_PER_DEG_LON,
     M_PER_DEG_LAT: M_PER_DEG_LAT,
@@ -865,6 +923,7 @@
     gridReach: gridReach,
     weightsFor: weightsFor,
     countReach: countReach,
-    shareBelow: shareBelow
+    shareBelow: shareBelow,
+    blockStats: blockStats
   };
 });
