@@ -10,6 +10,8 @@
   1〜5, 7 は完全一致。歩く距離・直線距離は差 0.01 m 以内を一致とする。
   距離が上限とほぼ等しい（0.5 m 以内）ために集合がずれたものは「境界差」として別に数え、施設と双方の距離を記録する。
   6 は差 0.1 ポイント以内を一致とする。
+  8, 11 の重みは格子点ごとの差 1e-9 以内を一致とし、8 の年代別の合計は全町丁目の合計（AGE_TOTALS）との差 1e-6 以内を一致とする。
+  9, 10 の割合は差 0.1 ポイント以内、届く施設数は完全一致。
 """
 import copy
 import json
@@ -24,6 +26,11 @@ NEAR = 0.5           # 上限とほぼ等しい（浮動小数点の差とみな
 SHARE_TOL = 0.1      # ポイント
 WEIGHT_TOL = 1e-6
 KEY_ORIGIN = ['東雲一丁目', '経度139.81088・緯度35.66534']
+AGE_KEYS = ['u15', 'a15_64', 'a65', 'a75']
+AGE_LABEL = {'u15': '15歳未満', 'a15_64': '15〜64歳', 'a65': '65歳以上', 'a75': '75歳以上', 'all': '全年齢'}
+AGE_TOTALS = {'u15': 66472, 'a15_64': 341695, 'a65': 109993, 'a75': 54654}   # データ契約の「町丁目の合計」
+AGE_WEIGHT_TOL = 1e-9     # 格子点ごとの重みの差
+AGE_SUM_TOL = 1e-6        # 重みの合計と全町丁目の合計との差（浮動小数点の加算の誤差を見込む）
 
 ITEMS = {
     '1': '1 地点の候補ノードの集合と d0',
@@ -33,6 +40,12 @@ ITEMS = {
     '5': '5 格子点ごとの届く施設数',
     '6': '6 より少ない・同じ格子点の割合',
     '7': '7 施設の候補ノードの集合',
+    '8': '8 年代ごとの格子点の重み（weightsFor）',
+    '8補足': '8補足 ok=1 の点がない町丁目の分岐（ok を書き換えた合成テスト）',
+    '9': '9 年代別の少ない・同じ格子点の割合（全施設）',
+    '10': '10 大区分「子育て」だけの届く施設数と割合',
+    '10補足': '10補足 子育てだけの格子点ごとの届く施設数',
+    '11': '11 weightsFor(pop) と gridReach.weight',
 }
 
 
@@ -297,7 +310,185 @@ def compare(py, js):
                     pop_equal_pct=sj_['p_equal'] * 100, area_below_pct=sj_['a_below'] * 100, all_walk=[len(jo['walk'][m]) for m in MINUTES],
                     all_circle=[len(jo['circle'][m]) for m in MINUTES]))
     res['key_values_10min'] = key
+
+    # ---- 8〜11: 年代別 ----
+    if 'age' in py and 'age' in js:
+        compare_age(py, js, res, kp, kj, perm)
     return res
+
+
+def compare_age(py, js, res, kp, kj, perm):
+    ap, aj = py['age'], js['age']
+    pts = [(i, j) for i, j in enumerate(perm) if j is not None]
+    # ---- 8: 年代ごとの格子点の重み ----
+    r = new(res, ITEMS['8'])
+    r['unmatched_points'] = sum(1 for j in perm if j is None)
+    r['mismatch'] += r['unmatched_points']
+    r['by_age'] = {}
+    for k in AGE_KEYS:
+        wp_, wj_ = ap['weights'][k], aj['weights'][k]
+        bad = 0
+        maxd = 0.0
+        for i, j in pts:
+            d = abs(wp_[i] - wj_[j])
+            maxd = max(maxd, d)
+            if d <= AGE_WEIGHT_TOL:
+                r['match'] += 1
+            else:
+                r['mismatch'] += 1
+                bad += 1
+                if len(r['details']) < 200:
+                    r['details'].append(dict(age=k, point=str(kp[i]), py=wp_[i], js=wj_[j], diff=d))
+        sp_, sj_ = math.fsum(wp_), math.fsum(wj_)
+        tot = AGE_TOTALS[k]
+        sum_ok = abs(sp_ - tot) <= AGE_SUM_TOL and abs(sj_ - tot) <= AGE_SUM_TOL and ap['block_sum'][k] == tot and aj['block_sum'][k] == tot
+        if sum_ok:
+            r['match'] += 1
+        else:
+            r['mismatch'] += 1
+            r['details'].append(dict(age=k, kind='sum', target=tot, py=sp_, js=sj_, block_sum_py=ap['block_sum'][k], block_sum_js=aj['block_sum'][k]))
+        r['by_age'][k] = dict(points_mismatch=bad, max_diff=maxd, sum_py=sp_, sum_js=sj_, target=tot, sum_ok=sum_ok,
+                              zero_weight_points_py=sum(1 for x in wp_ if x == 0), zero_weight_points_js=sum(1 for x in wj_ if x == 0))
+
+    # ---- 8補足: ok=1 の点がない町丁目の分岐（合成テスト） ----
+    r = new(res, ITEMS['8補足'])
+    sp_, sj_ = ap['synthetic'], aj['synthetic']
+    setup_same = sp_['blocks'] == sj_['blocks'] and sp_['ok'] == sj_['ok']
+    r['setup_same'] = setup_same
+    r['blocks'] = sp_['blocks']
+    if not setup_same:
+        r['mismatch'] += 1
+        r['details'].append(dict(kind='setup', py_blocks=sp_['blocks'], js_blocks=sj_['blocks']))
+    series = [('u15', sp_['weights']['u15'], sj_['weights']['u15']), ('a75', sp_['weights']['a75'], sj_['weights']['a75']), ('pop', sp_['pop'], sj_['pop'])]
+    r['max_diff'] = 0.0
+    for name, a, b in series:
+        for i, j in pts:
+            d = abs(a[i] - b[j])
+            r['max_diff'] = max(r['max_diff'], d)
+            if d <= AGE_WEIGHT_TOL:
+                r['match'] += 1
+            else:
+                r['mismatch'] += 1
+                if len(r['details']) < 200:
+                    r['details'].append(dict(series=name, point=str(kp[i]), py=a[i], js=b[j]))
+    # 分岐の性質: 1つ目の町丁目（全点 ok=0）は全格子点に均等、2つ目（1点だけ ok=1）はその1点に全部
+    ba, bb = sp_['blocks']
+    blk = py['grid']['block']
+    props = {}
+    for tag, wv in [('py', sp_['weights']['u15']), ('js_in_py_order', [sj_['weights']['u15'][perm[i]] if perm[i] is not None else None for i in range(len(blk))])]:
+        pa = [wv[i] for i in range(len(blk)) if blk[i] == ba]
+        pb = [wv[i] for i in range(len(blk)) if blk[i] == bb]
+        props[tag] = dict(block_a_points=len(pa), block_a_sum=math.fsum(pa), block_a_min=min(pa), block_a_max=max(pa),
+                          block_b_points=len(pb), block_b_sum=math.fsum(pb), block_b_nonzero=sum(1 for x in pb if x != 0))
+    r['properties'] = props
+
+    # ---- 9: 年代別の割合（全施設） ----
+    r = new(res, ITEMS['9'])
+    maxpt = 0.0
+    table = {}
+    for name in ap['share']:
+        table[name] = {}
+        for m in MINUTES:
+            a, b = ap['share'][name][m], aj['share'][name][m]
+            table[name][m] = dict(value_py=a['value'], value_js=b['value'])
+            for k in AGE_KEYS:
+                row, ok = {}, a['value'] == b['value']
+                for q in ['below', 'equal']:
+                    dpt = abs(a[k][q] - b[k][q]) * 100
+                    maxpt = max(maxpt, dpt)
+                    row[q] = dict(py=a[k][q] * 100, js=b[k][q] * 100, diff_pt=dpt)
+                    ok &= dpt <= SHARE_TOL
+                table[name][m][k] = row
+                if ok:
+                    r['match'] += 1
+                else:
+                    r['mismatch'] += 1
+                    r['details'].append(dict(origin=name, minutes=int(m), age=k, value_py=a['value'], value_js=b['value'], rows=row))
+    r['max_diff_pt'] = maxpt
+    r['table'] = table
+
+    # ---- 10: 大区分「子育て」だけ ----
+    r = new(res, ITEMS['10'])
+    cp, cj = ap['childcare'], aj['childcare']
+    r['n_facilities'] = dict(py=cp['n_facilities'], js=cj['n_facilities'])
+    if cp['n_facilities'] != cj['n_facilities']:
+        r['mismatch'] += 1
+        r['details'].append(dict(kind='n_facilities', py=cp['n_facilities'], js=cj['n_facilities']))
+    maxpt = 0.0
+    table = {}
+    for name in cp['share']:
+        table[name] = {}
+        for m in MINUTES:
+            a, b = cp['share'][name][m], cj['share'][name][m]
+            table[name][m] = dict(value_py=a['value'], value_js=b['value'])
+            for k in ['all'] + AGE_KEYS:
+                row, ok = {}, a['value'] == b['value']
+                for q in ['below', 'equal']:
+                    dpt = abs(a[k][q] - b[k][q]) * 100
+                    maxpt = max(maxpt, dpt)
+                    row[q] = dict(py=a[k][q] * 100, js=b[k][q] * 100, diff_pt=dpt)
+                    ok &= dpt <= SHARE_TOL
+                table[name][m][k] = row
+                if ok:
+                    r['match'] += 1
+                else:
+                    r['mismatch'] += 1
+                    r['details'].append(dict(origin=name, minutes=int(m), age=k, value_py=a['value'], value_js=b['value'], rows=row))
+    r['max_diff_pt'] = maxpt
+    r['table'] = table
+
+    r = new(res, ITEMS['10補足'])
+    per_min = {}
+    for m in MINUTES:
+        bad = 0
+        for i, j in pts:
+            x, y = cp['counts'][m][i], cj['counts'][m][j]
+            if x == y:
+                r['match'] += 1
+            else:
+                r['mismatch'] += 1
+                bad += 1
+                if len(r['details']) < 200:
+                    r['details'].append(dict(point=str(kp[i]), minutes=int(m), py=x, js=y))
+        per_min[m] = bad
+    r['mismatch_by_minute'] = per_min
+    r['max_count'] = {m: max(cp['counts'][m]) for m in MINUTES}
+
+    # ---- 11: weightsFor(pop) と gridReach.weight ----
+    r = new(res, ITEMS['11'])
+    gp, gj = py['grid'], js['grid']
+    maxd = dict(py_vs_own=0.0, js_vs_own=0.0, py_vs_js=0.0)
+    for i, j in pts:
+        d1 = abs(ap['pop_weights'][i] - gp['weight'][i])
+        d2 = abs(aj['pop_weights'][j] - gj['weight'][j])
+        d3 = abs(ap['pop_weights'][i] - aj['pop_weights'][j])
+        maxd['py_vs_own'], maxd['js_vs_own'], maxd['py_vs_js'] = max(maxd['py_vs_own'], d1), max(maxd['js_vs_own'], d2), max(maxd['py_vs_js'], d3)
+        if max(d1, d2, d3) <= AGE_WEIGHT_TOL:
+            r['match'] += 1
+        else:
+            r['mismatch'] += 1
+            if len(r['details']) < 200:
+                r['details'].append(dict(point=str(kp[i]), py_weightsFor=ap['pop_weights'][i], py_gridweight=gp['weight'][i],
+                                         js_weightsFor=aj['pop_weights'][j], js_gridweight=gj['weight'][j]))
+    r['max_diff'] = maxd
+    r['unmatched_points'] = sum(1 for j in perm if j is None)
+    r['mismatch'] += r['unmatched_points']
+    r['sums'] = dict(py_weightsFor=math.fsum(ap['pop_weights']), js_weightsFor=math.fsum(aj['pop_weights']), pop_sum=gp['meta']['pop_sum'])
+    if not all(abs(v - gp['meta']['pop_sum']) <= AGE_SUM_TOL for v in r['sums'].values()):
+        r['mismatch'] += 1
+        r['details'].append(dict(kind='sum', sums=r['sums']))
+
+    # ---- 完了条件の値（東雲一丁目・10分ほか） ----
+    kv = {}
+    for name in KEY_ORIGIN:
+        a, b = ap['share'][name]['10'], aj['share'][name]['10']
+        c, d = cp['share'][name]['10'], cj['share'][name]['10']
+        kv[name] = dict(
+            all_facilities=dict(value_py=a['value'], value_js=b['value'],
+                                **{k: dict(below_py=a[k]['below'] * 100, below_js=b[k]['below'] * 100, equal_py=a[k]['equal'] * 100, equal_js=b[k]['equal'] * 100) for k in AGE_KEYS}),
+            childcare=dict(value_py=c['value'], value_js=d['value'],
+                           **{k: dict(below_py=c[k]['below'] * 100, below_js=d[k]['below'] * 100, equal_py=c[k]['equal'] * 100, equal_js=d[k]['equal'] * 100) for k in ['all'] + AGE_KEYS}))
+    res['key_values_10min_age'] = kv
 
 
 GRID_EXT = 1202.0   # 診断用に記録した距離の上限（verify_py.py / dump_js.js の GRID_MAX_M + EXT_MARGIN_M）
@@ -320,6 +511,19 @@ def show(res):
     print('7 候補数の分布', res[ITEMS['7']]['candidate_count_distribution_js'])
     for name, v in res['key_values_10min'].items():
         print('10分', name, json.dumps(v, ensure_ascii=False))
+    if ITEMS['8'] in res:
+        r = res[ITEMS['8']]
+        print('8 年代別', json.dumps(r['by_age'], ensure_ascii=False), '／ 対応しない点', r['unmatched_points'])
+        r = res[ITEMS['8補足']]
+        print('8補足 設定一致', r['setup_same'], '最大差', r['max_diff'], json.dumps(r['properties'], ensure_ascii=False))
+        print('9 最大差 pt', res[ITEMS['9']]['max_diff_pt'])
+        r = res[ITEMS['10']]
+        print('10 最大差 pt', r['max_diff_pt'], '子育て施設数', r['n_facilities'])
+        print('10補足 分数別の不一致', res[ITEMS['10補足']]['mismatch_by_minute'], '／ 格子点の最大施設数', res[ITEMS['10補足']]['max_count'])
+        r = res[ITEMS['11']]
+        print('11 最大差', r['max_diff'], '合計', r['sums'])
+        for name, v in res['key_values_10min_age'].items():
+            print('10分・年代別', name, json.dumps(v, ensure_ascii=False))
 
 
 def selftest(py_path, js_path, workdir):
@@ -358,6 +562,21 @@ def selftest(py_path, js_path, workdir):
     t['fac']['nodes'][50].append(999999)
     t['fac']['offsetM'][50].append(1.0)
     t['fac']['offsetM'][60][0] += 0.5
+    # 8: 15歳未満の重みを1点 +1.0（点の差と合計の差の両方に出る）／65歳以上の重みを1点 +1e-6（許容 1e-9 を超える）
+    t['age']['weights']['u15'][700] += 1.0
+    t['age']['weights']['a65'][600] += 1e-6
+    # 8補足: 合成テストの15歳未満の重みを1点 +1e-6
+    t['age']['synthetic']['weights']['u15'][1000] += 1e-6
+    # 9: 東雲一丁目・10分の75歳以上の「少ない」を +0.2 ポイント／大島六丁目・5分の届く施設数を +1
+    t['age']['share']['東雲一丁目']['10']['a75']['below'] += 0.002
+    t['age']['share']['大島六丁目']['5']['value'] += 1
+    # 10: 東雲一丁目・10分の子育てだけの15歳未満の「同じ」を +0.2 ポイント／亀戸二丁目・15分の子育ての届く施設数を +1
+    t['age']['childcare']['share']['東雲一丁目']['10']['u15']['equal'] += 0.002
+    t['age']['childcare']['share']['亀戸二丁目']['15']['value'] += 1
+    # 10補足: 子育てだけの格子点1つの10分の施設数を +1
+    t['age']['childcare']['counts']['10'][800] += 1
+    # 11: weightsFor(pop) の1点を +1e-6
+    t['age']['pop_weights'][900] += 1e-6
     path = os.path.join(workdir, 'py_tampered_tmp.json')
     json.dump(t, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
     try:
@@ -372,6 +591,16 @@ def selftest(py_path, js_path, workdir):
         det = a['mismatch'] > b['mismatch']
         allok &= det
         print('項目%s 書き換え前の不一致 %d -> 書き換え後 %d（境界差 %d）%s' % (k, b['mismatch'], a['mismatch'], a['near_boundary'], '検出' if det else '★検出できず'))
+    # 許容内の差は不一致にしない確認: 重み +5e-10（許容 1e-9 以内）、割合 +0.0005 → +0.05 ポイント（許容 0.1 以内）
+    t2 = copy.deepcopy(py)
+    t2['age']['weights']['a15_64'][650] += 5e-10
+    t2['age']['pop_weights'][950] += 5e-10
+    t2['age']['share']['北砂五丁目']['5']['a65']['below'] += 0.0005
+    t2['age']['childcare']['share']['北砂五丁目']['5']['a65']['below'] += 0.0005
+    res2 = compare(t2, js)
+    tol_ok = all(res2[name]['mismatch'] == base[name]['mismatch'] for name in ITEMS.values())
+    print('許容内の差（重み +5e-10、割合 +0.05 ポイント）は不一致にしない:', '確認' if tol_ok else '★不一致に数えた')
+    allok &= tol_ok
     # 境界差の分類が働くかの確認（双方とも書き換え）: 同じ距離 800.0003 m を、Python は届く・JS は届かないとした場合
     py2, js2 = copy.deepcopy(py), copy.deepcopy(js)
     n0 = py2['origins'][0]['name']

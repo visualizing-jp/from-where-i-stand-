@@ -34,7 +34,7 @@
         <span class="bar-hint">地図をクリックしても選べます</span>
         <span class="bar-label">徒歩</span>
         <div id="subj-minute-btns" class="minutes" role="group" aria-label="徒歩の分数"></div>
-        <span class="bar-hint">80 m を1分として計算</span>
+        <span class="bar-hint"><span class="nb">80 m を1分として計算</span><span class="nb">（年代によらず同じ）</span></span>
       </div>
     </div>
 
@@ -100,6 +100,9 @@
 
   </aside>
 </main>
+
+<!-- ヒント：大区分のボタンの小区分と件数、一覧で省略された名前の全体（app.js が中身と位置を決める） -->
+<div id="pop" class="pop" role="tooltip" hidden></div>
 
 <script src="vendor/d3.min.js"></script>
 <script src="walk.js"></script>

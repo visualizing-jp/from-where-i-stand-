@@ -230,6 +230,7 @@ kbd {
 }
 .bar-label { flex: 0 0 auto; font-weight: 700; color: var(--ink-2); }
 .bar-hint { color: var(--ink-3); font-size: 16px; }
+.bar-hint .nb { white-space: nowrap; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */
 
 .presets, .minutes { display: flex; flex-wrap: wrap; gap: 6px; }
 .presets { flex: 1 1 0; min-width: 0; }
@@ -510,10 +511,10 @@ kbd {
 
 .sec {
   flex: 0 0 auto;
-  padding: 8px 0;
+  padding: 5px 0;
   border-top: 1px solid var(--line);
 }
-.sec-headline { border-top: 0; padding: 12px 0 10px; }
+.sec-headline { border-top: 0; padding: 10px 0 8px; }
 
 .panel h2 {
   margin: 0;
@@ -569,7 +570,7 @@ kbd {
   justify-content: space-between;
   gap: 8px 12px;
   flex-wrap: wrap;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .filter-all { display: flex; gap: 8px; }
 .filter-all button,
@@ -664,9 +665,9 @@ body[data-view="subjective"] .cat.is-zero {
 /* ---------- 主観視点のパネル ---------- */
 
 /* 円との比較 */
-.circle-line { margin: 0; font-size: 18px; line-height: 1.5; }
+.circle-line { margin: 0; font-size: 18px; line-height: 1.35; }
 .circle-line strong { font-size: 22px; }
-.legend { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 16px; color: var(--ink-2); }
+.legend { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 16px; line-height: 1.45; color: var(--ink-2); }
 .legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .key { display: inline-block; flex: 0 0 auto; vertical-align: -2px; }
 .key-reached, .key-hollow {
@@ -683,15 +684,33 @@ body[data-view="subjective"] .cat.is-zero {
 .basis { display: flex; align-items: center; gap: 6px; }
 .basis-label { font-size: 16px; color: var(--ink-3); margin-right: 2px; }
 .basis button { min-width: 4em; padding: 0 10px; min-height: 34px; font-weight: 700; }
-.basis button[aria-pressed="true"] {
+.basis button[aria-pressed="true"],
+.ages button[aria-pressed="true"] {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--on-ink);
 }
+/* 年代（人口基準のときだけ見せる）：基準の下に1行。1行に収まらない幅では折り返す。
+   面積基準では見えなくするだけで、行の高さは保つ（基準を切り替えても、下の要素が動かない） */
+.ages { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.ages.is-off { visibility: hidden; }
+.ages button {
+  appearance: none;
+  background: var(--bg);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 0 6px;       /* 5つのボタン（「うち75歳以上」を含む）が、1600px 幅のパネルで1行に収まる幅 */
+  min-height: 34px;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ages button:hover { background: var(--hover-bg); }
+.ages button[aria-pressed="true"]:hover { background: var(--ink-2); }
 .compare-wait, .compare-empty { padding: 6px 0 2px; }
-.compare-sentence { margin: 4px 0 0; font-size: 17px; line-height: 1.45; text-wrap: balance; }
+.compare-sentence { margin: 2px 0 0; font-size: 17px; line-height: 1.35; text-wrap: balance; }
 .compare-sentence .nb { white-space: nowrap; }
-.compare-sentence strong { font-size: 20px; padding: 0 1px; }
+.compare-sentence strong { font-size: 19px; padding: 0 1px; }
 .sw {
   display: inline-block;
   width: 14px; height: 14px;
@@ -702,6 +721,13 @@ body[data-view="subjective"] .cat.is-zero {
 .sw-below { background: var(--area-below); }
 .sw-equal { background: var(--area-equal); }
 .compare-chart { margin-top: 2px; }
+/* 図の下の注記（基準と年代ごとに決まった1行。常に出す）：3つの文を同じ場所に重ね、いま出すものだけ見せる。高さは最大のものに決まる */
+.compare-body { position: relative; }
+.compare-note { margin: 0; display: grid; font-size: 14px; line-height: 1.3; color: var(--ink-2); }
+.compare-note .note-text { grid-area: 1 / 1; visibility: hidden; }
+.compare-note .note-text.is-on { visibility: visible; }
+/* 文の高さをそろえるための測定用（見えない。レイアウトに入らない） */
+.compare-sizer { position: absolute; left: 0; right: 0; top: 0; margin: 0; visibility: hidden; pointer-events: none; }
 .compare-svg { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); font-variant-numeric: tabular-nums; }
 .compare-svg text { font-size: 15px; fill: var(--ink-2); }
 .compare-svg .ax-title { font-size: 15px; fill: var(--ink-3); }
@@ -719,15 +745,15 @@ body[data-view="subjective"] .cat.is-zero {
 /* 届く施設の一覧：パネルの残りの高さの中でスクロール */
 .sec-list {
   flex: 1 1 0;
-  min-height: 7.5em;
+  min-height: 106px;       /* 見出し + 一覧 2 件分（.reach-list の min-height）+ 余白。一覧は 2 件以上見えるようにする */
   display: flex;
   flex-direction: column;
 }
-.sec-list h2 { margin-bottom: 6px; flex: 0 0 auto; }
+.sec-list h2 { margin-bottom: 4px; flex: 0 0 auto; }
 .sec-list .h-note { margin-left: 6px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; }
 .reach-list {
   flex: 1 1 0;
-  min-height: 0;
+  min-height: 66px;        /* 2 件分（1 件 = 16px × 1.45 + 余白 8px）+ 区切り線と枠 */
   list-style: none;
   margin: 0;
   padding: 0;
@@ -746,6 +772,38 @@ body[data-view="subjective"] .cat.is-zero {
 .reach-list li + li { border-top: 1px solid var(--line-soft); }
 .rl-min { font-weight: 700; text-align: right; color: var(--green-text); }
 .rl-name { overflow-wrap: anywhere; }
+
+/* ヒント：大区分のボタンの小区分と件数、一覧で省略された名前の全体。位置は app.js が決める（position: fixed） */
+.pop {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 30;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 8px 12px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-ink);
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+.pop-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-weight: 700; }
+.pop-rows { list-style: none; margin: 4px 0 0; padding: 0; }
+.pop-rows li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.pop-n { font-weight: 700; }
+.pop-none { margin: 4px 0 0; }
+.pop-scope { margin: 6px 0 0; font-size: 14px; line-height: 1.35; opacity: 0.85; }
+.pop-name { overflow-wrap: anywhere; }
+
+/* 1画面に収めるための詰め（幅 800px 以上。パネルはスクロールしない）：ボタンの高さを 32px にする */
+@media (min-width: 800px) {
+  /* 届く施設の一覧は1件1行。収まらない名前は末尾を「…」で省略する（カーソルを重ねると全体を #pop に出す）。幅 800px 未満では折り返す */
+  .rl-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
+  .filter-all button, .basis button, .ages button { min-height: 32px; }
+  body[data-view="subjective"] .cat { min-height: 32px; }
+  body[data-view="subjective"] .filter-list { gap: 4px 6px; }
+}
 
 /* ---------- 狭い画面（幅 800px 未満）：縦に積む ----------
  * 上から 上段 → 操作の帯 → 地図（画面の高さの約 40%）→ 出典 → パネル。ページ全体がスクロールする */

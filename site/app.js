@@ -18,6 +18,13 @@
  *   - パネルの順は 見出しの数字 → #sec-circle → #subj-compare → #sec-filter → #subj-list。
  *   - 絞り込みのボタンは1組だけ。俯瞰は横棒つき、主観は小さなボタンの折り返し（CSS が body[data-view] で切り替える）。
  *   - 計算の入口は window.KotoApp（末尾）。getFacilityMask()は絞り込み後の 0/1 の Uint8Array。
+ *   - 区内全体との比較は、基準（state.basis：人口 | 面積）と、人口基準のときの年代（state.age：全年齢 | 15歳未満 | 15〜64歳 | 65歳以上 | 75歳以上）で重みを決める。
+ *     人口は gridReach.weight、面積は gridReach.ok、年代は ageWeights()（KotoWalk.weightsFor に各町丁目の age の値を渡す。年代ごとに1回だけ作る）。
+ *     面積基準にしても state.age は変えない（年代のボタンを見えなくするだけ。行の高さは保つ）。
+ *     図の縦軸の名前は、基準・年代によらず図の左上に横書き1行。図の下の注記は基準と年代ごとに決まった1行を常に出す（COMPARE_NOTES）。
+ *     基準や年代を切り替えても、図の大きさとその下の要素の位置が変わらないよう、文の高さは全パターンの最大に、注記の高さは3つの最大にそろえる。
+ *   - 大区分のボタンにカーソルを重ねる（キーボードでフォーカスする）と、#pop に小区分と件数を出す（catCounts() と同じ範囲で数える）。
+ *     届く施設の一覧で名前が「…」で省略されているときも、カーソルを重ねると #pop に全体を出す。
  *   - 地図に描くものは layers.roads（道）と layers.subjective（点・円）。どちらも拡大・移動の g の中にあり、
  *     座標は projection([lon, lat]) の値。点の r は 1/k 倍、線は vector-effect: non-scaling-stroke。
  *   - 地名（layers.places）：町名 45 と町丁目名 155 の text を1回だけ作り、倍率 k が placeSwitchK 以上のときは町丁目名、
@@ -68,6 +75,21 @@
     { key: 'pop', label: '人口' },
     { key: 'area', label: '面積' }
   ];
+  // 人口基準のときに選べる年代（blocks.geojson の age のキー）。who は文の主語と、図の縦軸の名前に使う
+  const AGE_CHOICES = [
+    { key: 'all', label: '全年齢', who: '区民' },
+    { key: 'u15', label: '15歳未満', who: '15歳未満の区民' },
+    { key: 'a15_64', label: '15〜64歳', who: '15〜64歳の区民' },
+    { key: 'a65', label: '65歳以上', who: '65歳以上の区民' },
+    { key: 'a75', label: 'うち75歳以上', who: '75歳以上の区民' }    // ボタンの文字は「うち」つき（65歳以上の内数）。文の主語と縦軸の名前は「75歳以上の区民」
+  ];
+  // 図の下に常に出す注記（基準と年代ごとに決まった1行）
+  const COMPARE_NOTES = {
+    popAll: '令和2年国勢調査の人口。町丁目内は均等とみなした推計',
+    popAge: '令和2年国勢調査（年齢不詳を除く）。町丁目内は均等とみなした推計',
+    area: '区内に 100 m 間隔で置いた地点。川や海の上を除く'
+  };
+  const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
 
   // 地名（地図の上の文字）
   const PLACE_FONT_PX = 14;      // 画面上の文字の大きさ。地図を拡大・縮小しても変えない
@@ -92,6 +114,7 @@
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
     point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルはその地点の町丁目名（pointLabel）
     basis: 'pop',          // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
+    age: 'all',            // 人口基準のときの年代：'all' | 'u15' | 'a15_64' | 'a65' | 'a75'（面積基準にしても保つ）
     labels: true           // 江東区の地名を出すか（周辺の区名は常に出す）
   };
 
@@ -118,6 +141,7 @@
     error: null            // 読み込み・計算の失敗の説明
   };
   let subjCache = null;    // 地点と分数ごとの計算結果（絞り込みでは計算し直さない）
+  let ageWeightsCache = null;  // 年代ごとの格子点の重み {gridReach, byKey}（gridReach が変わったら作り直す。絞り込み・地点・分数には依存しない）
   let layoutVersion = 0;   // layout() のたびに増える（道の線の座標を作り直す目印）
   let roadsKey = null;
   let listKey = null;
@@ -645,15 +669,25 @@
   //   主観視点で地点が選ばれているとき：その地点から歩いて届く施設の内訳
   //     （絞り込みの選択にかかわらず数える。選んでいる大区分の件数を足すと、見出しの数字になる）
   function catCounts() {
+    //   has(i) は、施設 i（facilities の添字）がその範囲に入るか。ボタンの件数と小区分の件数は、どちらもこれで数える
     const s = state.view === 'subjective' ? computeSubjective() : null;
-    if (!s) return { scope: 'ward', get: (d) => d.count };
+    if (!s) return { scope: 'ward', get: (d) => d.count, has: () => true };
     const by = new Map();
     if (s.meters) {
       data.facilities.forEach((f, i) => {
         if (isFinite(s.meters[i])) by.set(f.cat, (by.get(f.cat) || 0) + 1);
       });
     }
-    return { scope: 'reach', get: (d) => by.get(d.name) || 0 };
+    return { scope: 'reach', get: (d) => by.get(d.name) || 0, has: (i) => !!s.meters && isFinite(s.meters[i]) };
+  }
+
+  // 大区分に含まれる小区分と件数（件数の多い順。同数は facilities.json に出てくる順）。範囲は catCounts() と同じ
+  function subCounts(catName, c) {
+    const by = new Map();
+    data.facilities.forEach((f, i) => {
+      if (f.cat === catName && c.has(i)) by.set(f.sub, (by.get(f.sub) || 0) + 1);
+    });
+    return Array.from(by, ([sub, n]) => ({ sub, n })).sort((a, b) => b.n - a.n);
   }
 
   function renderFilter() {
@@ -666,7 +700,96 @@
       .attr('aria-label', (d) => c.get(d) + '件');
     // 件数が何の数かを見出しに添える（主観視点のみ）
     $('filter-note').textContent = state.view !== 'subjective' ? ''
-      : (c.scope === 'reach' ? '（届く施設の内訳）' : '（区全体の件数）');
+      : '（' + SCOPE_NOTE[c.scope === 'reach' ? 'reach' : 'ward'] + '）';
+    refreshPop();            // ヒントを出している最中に範囲が変わったら、中身を作り直す
+  }
+
+  // --- ヒント（#pop）：大区分のボタンの小区分と件数、一覧で省略された名前の全体 ---
+  //   カーソルを重ねたとき、キーボードでフォーカスしたとき（:focus-visible）に出す。Esc、ボタンから離れる、スクロール（位置が変わったとき）で消す。
+  //   ボタンや一覧の外側（パネルの左の地図の上）または名前の上に重ねて出すので、position: fixed で置く
+  const popEl = $('pop');
+  let popOwner = null;       // {kind: 'cat', el, name} | {kind: 'name', el}
+  let popSig = '';           // ヒントを出したときのスクロール位置（位置が変わったときだけ消す）
+  const scrollSig = () => {
+    const ul = document.querySelector('.reach-list');
+    return [window.scrollX, window.scrollY, $('panel').scrollTop, ul ? ul.scrollTop : 0].join('|');
+  };
+
+  function popContent() {
+    if (!popOwner) return;
+    popEl.replaceChildren();
+    popEl.className = 'pop pop-' + popOwner.kind;
+    if (popOwner.kind === 'name') {
+      popEl.textContent = popOwner.el.textContent;
+      return;
+    }
+    const c = catCounts();
+    const rows = subCounts(popOwner.name, c);
+    const total = d3.sum(rows, (r) => r.n);
+    const head = el('div', 'pop-head');
+    head.append(el('strong', null, popOwner.name), ' ', el('span', 'pop-total', fmt(total) + ' 施設'));
+    popEl.appendChild(head);
+    if (rows.length) {
+      const ul = el('ul', 'pop-rows');
+      for (const r of rows) {
+        const li = el('li');
+        li.append(el('span', 'pop-sub', r.sub), ' ', el('span', 'pop-n', fmt(r.n)));
+        ul.appendChild(li);
+      }
+      popEl.appendChild(ul);
+    } else {
+      popEl.appendChild(el('p', 'pop-none', '届く施設はありません'));
+    }
+    popEl.appendChild(el('p', 'pop-scope', SCOPE_NOTE[c.scope]));
+  }
+
+  function popPlace() {
+    if (!popOwner) return;
+    const a = popOwner.el.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+    const m = 8;
+    popEl.style.left = '0px';
+    popEl.style.top = '0px';
+    popEl.style.maxWidth = popOwner.kind === 'name' ? Math.min(640, vw - 2 * m) + 'px' : '';
+    const w = popEl.offsetWidth, h = popEl.offsetHeight;
+    let left, top;
+    if (popOwner.kind === 'name') {                 // 省略された名前の上に重ねて、全体を出す
+      left = a.left - 10;
+      top = a.top + a.height / 2 - h / 2;
+    } else if (!narrow.matches) {                    // 横長の画面：パネルの左（地図の上）に、ボタンと同じ高さで
+      left = $('panel').getBoundingClientRect().left - m - w;
+      top = a.top + a.height / 2 - h / 2;
+    } else {                                         // 縦に積む画面：ボタンのすぐ下（入らなければ上）
+      left = a.left;
+      top = a.bottom + 6;
+      if (top + h > vh - m) top = a.top - h - 6;
+    }
+    popEl.style.left = Math.round(Math.max(m, Math.min(left, vw - w - m))) + 'px';
+    popEl.style.top = Math.round(Math.max(m, Math.min(top, vh - h - m))) + 'px';
+  }
+
+  function showPop(owner) {
+    hidePop();
+    popOwner = owner;
+    popContent();
+    popEl.hidden = false;
+    popPlace();
+    popSig = scrollSig();
+    if (owner.kind === 'cat') owner.el.setAttribute('aria-describedby', 'pop');
+  }
+
+  function hidePop() {
+    if (popOwner && popOwner.kind === 'cat') popOwner.el.removeAttribute('aria-describedby');
+    popOwner = null;
+    popEl.hidden = true;
+    popEl.replaceChildren();
+  }
+
+  function refreshPop() {
+    if (!popOwner) return;
+    if (popOwner.kind === 'name') { hidePop(); return; }     // 一覧を作り直したときは消す
+    popContent();
+    popPlace();
   }
 
   // 視点・地点・分数が変わったときだけカメラを動かす（絞り込みでは動かさない）
@@ -936,6 +1059,16 @@
     const ul = el('ul', 'reach-list');
     ul.tabIndex = 0;
     ul.setAttribute('aria-label', '届く施設の一覧');
+    // 幅 800px 以上では1件1行で、収まらない名前は「…」で省略される（CSS）。省略されている名前にカーソルを重ねたら、全体を出す
+    ul.addEventListener('mouseover', (ev) => {
+      const n = ev.target.closest && ev.target.closest('.rl-name');
+      if (!n || (popOwner && popOwner.el === n)) return;
+      if (n.scrollWidth > n.clientWidth + 1) showPop({ kind: 'name', el: n }); else hidePop();
+    });
+    ul.addEventListener('mouseout', (ev) => {
+      const n = ev.target.closest && ev.target.closest('.rl-name');
+      if (n && popOwner && popOwner.el === n && !n.contains(ev.relatedTarget)) hidePop();
+    });
     for (const it of sm.reached) {
       const li = el('li');
       const t = el('span', 'rl-min', walkMinutes(it.m) + '分');
@@ -970,6 +1103,20 @@
     }
     head.appendChild(grp);
 
+    // 年代（人口基準のときだけ）。基準の下に1行。1行に収まらない幅では折り返す
+    const ages = el('div', 'ages');
+    ages.id = 'compare-age';
+    ages.setAttribute('role', 'group');
+    ages.setAttribute('aria-label', '年代');
+    ages.appendChild(el('span', 'basis-label', '年代'));
+    for (const c of AGE_CHOICES) {
+      const b = el('button', null, c.label);
+      b.type = 'button';
+      b.dataset.age = c.key;
+      b.addEventListener('click', () => setState({ age: c.key }));
+      ages.appendChild(b);
+    }
+
     const wait = el('p', 'subj-message compare-wait', '区内全体を計算中');
     wait.id = 'compare-wait';
     wait.setAttribute('role', 'status');
@@ -983,9 +1130,22 @@
     sentence.setAttribute('aria-live', 'polite');
     const chart = el('div', 'compare-chart');
     chart.id = 'compare-chart';
-    body.append(sentence, chart);
+    // 図の下の注記：基準と年代ごとに決まった1行を常に出す。3つを同じ場所に重ねて、いま出すもの以外は見えなくする
+    // （高さは3つのうち最大のもの。幅が狭くて折り返すときも、切り替えで行数と位置が変わらない）
+    const note = el('p', 'compare-note');
+    note.id = 'compare-note';
+    for (const key of Object.keys(COMPARE_NOTES)) {
+      const t = el('span', 'note-text', COMPARE_NOTES[key]);
+      t.dataset.note = key;
+      note.appendChild(t);
+    }
+    // 文の高さをそろえるための、見えない測定用の文（renderCompare が全パターンの文を入れて高さを測る）
+    const sizer = el('div', 'compare-sentence compare-sizer');
+    sizer.id = 'compare-sizer';
+    sizer.setAttribute('aria-hidden', 'true');
+    body.append(sentence, chart, note, sizer);
 
-    slot.append(head, wait, empty, body);
+    slot.append(head, ages, wait, empty, body);
 
     // 欄の幅が変わったら、図を描き直す（フォントの大きさを保つため、図の座標は実際の幅で作る）
     if (window.ResizeObserver) {
@@ -1003,7 +1163,25 @@
     $('compare-empty').hidden = mode !== 'empty';
     $('compare-body').hidden = mode !== 'body';
     $('compare-basis').hidden = mode !== 'body';
+    $('compare-age').hidden = mode !== 'body';
   }
+
+  // 年代ごとの格子点の重み：KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値)。
+  // 'all' は gridReach.weight（人口）をそのまま使う。年代の重みは絞り込み・地点・分数に依存しないので、年代ごとに1回だけ作る
+  function ageWeights(key) {
+    if (key === 'all') return walk.gridReach.weight;
+    if (!ageWeightsCache || ageWeightsCache.gridReach !== walk.gridReach) {
+      ageWeightsCache = { gridReach: walk.gridReach, byKey: {} };
+    }
+    if (!ageWeightsCache.byKey[key]) {
+      const values = data.blocks.features.map((f) => f.properties.age[key]);   // features と同じ順
+      ageWeightsCache.byKey[key] = KotoWalk.weightsFor(walk.grid, walk.gridReach.ok, values);
+    }
+    return ageWeightsCache.byKey[key];
+  }
+
+  // 文の主語と図の縦軸の名前：人口基準は「区民」（年代を選んでいれば「15歳未満の区民」など）、面積基準は「区内の地点」
+  function currentAge() { return AGE_CHOICES.find((c) => c.key === state.age) || AGE_CHOICES[0]; }
 
   // 割合（0〜1）を整数の % で書く。0 より大きく 0.5% 未満は「1%未満」、99.5% 以上 100% 未満は「99%超」
   function pctText(share) {
@@ -1036,14 +1214,49 @@
     slot.querySelectorAll('.basis button').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.basis === state.basis));
     });
+    // 年代：人口基準のときだけ見せる（面積基準では見えなくする。行の高さは保つので、切り替えても下の要素は動かない。
+    // 選んでいた年代は state に残る）
+    $('compare-age').classList.toggle('is-off', state.basis !== 'pop');
+    slot.querySelectorAll('.ages button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.age === state.age));
+    });
+    // 図の下の注記
+    const noteKey = state.basis === 'area' ? 'area' : (state.age === 'all' ? 'popAll' : 'popAge');
+    $('compare-note').querySelectorAll('.note-text').forEach((t) => {
+      const on = t.dataset.note === noteKey;
+      t.classList.toggle('is-on', on);
+      t.setAttribute('aria-hidden', String(!on));
+    });
 
     const value = sm.reached.length;
     const counts = KotoWalk.countReach(walk.gridReach, sm.mask, s.maxM);
-    // 人口基準は gridReach.weight、面積基準は gridReach.ok（川や海の上の格子点 = 0 は数えない）
-    const weights = state.basis === 'pop' ? walk.gridReach.weight : walk.gridReach.ok;
+    // 人口基準は gridReach.weight（年代を選んだときは、その年代の人口で付け直した重み）、
+    // 面積基準は gridReach.ok（川や海の上の格子点 = 0 は数えない）
+    const weights = state.basis === 'pop' ? ageWeights(state.age) : walk.gridReach.ok;
     const share = KotoWalk.shareBelow(counts, weights, value);   // {below, equal}
-    const who = state.basis === 'pop' ? '区民' : '区内の地点';
+    const who = state.basis === 'pop' ? currentAge().who : '区内の地点';
 
+    const sentence = $('compare-sentence');
+    fillSentence(sentence, who, share, value);
+
+    // 文の高さ：基準と年代のどれを選んでも同じにする（折り返しの行数が変わっても、下の要素が動かない）。
+    // 全パターン（人口基準の5つの年代と面積基準）の文を、見えない測定用の要素に入れて高さを測り、最大に合わせる
+    const sizer = $('compare-sizer');
+    let tallest = 0;
+    const variants = AGE_CHOICES.map((c) => [c.who, KotoWalk.shareBelow(counts, ageWeights(c.key), value)])
+      .concat([['区内の地点', KotoWalk.shareBelow(counts, walk.gridReach.ok, value)]]);
+    for (const [w, sh] of variants) {
+      fillSentence(sizer, w, sh, value);
+      tallest = Math.max(tallest, sizer.offsetHeight);
+    }
+    sizer.replaceChildren();
+    sentence.style.minHeight = tallest + 'px';
+
+    drawCompare($('compare-chart'), counts, weights, value, sentence.textContent);
+  }
+
+  // 文を box に書く。who は文の主語（「区民」「15歳未満の区民」「区内の地点」）
+  function fillSentence(box, who, share, value) {
     // 割合の数字。色つきの四角は、図の面の色（濃い = 少ない、中間 = 同じ数）と対応する
     const strong = (swCls, text) => {
       const e = el('strong');
@@ -1052,21 +1265,18 @@
       e.append(sw, text);
       return e;
     };
-    const sentence = $('compare-sentence');
-    sentence.replaceChildren();
     // 句の途中で改行しないよう、まとまりごとに nb（折り返さない）で包む
     const nb = (...parts) => { const e = el('span', 'nb'); e.append(...parts); return e; };
+    box.replaceChildren();
     if (value === 0) {
       // 届く施設が 0：「より少ない」はあり得ないので、同じ状況（0）の割合を書く
-      sentence.append(nb('ここから届く施設は 0。'),
+      box.append(nb('ここから届く施設は 0。'),
         nb(who + 'の ', strong('sw-equal', pctText(share.equal)), ' が同じ状況です'));
     } else {
-      sentence.append(nb(who + 'の ', strong('sw-below', pctText(share.below)), ' は、'),
+      box.append(nb(who + 'の ', strong('sw-below', pctText(share.below)), ' は、'),
         nb('ここより届く施設が少ない'),
         nb('（同じ数は ', strong('sw-equal', pctText(share.equal)), '）'));
     }
-
-    drawCompare($('compare-chart'), counts, weights, value, sentence.textContent);
   }
 
   // 区内全体との比較の図：横軸は届く施設数（0 から最大値まで、1件刻み）、縦軸は割合（%）。
@@ -1075,8 +1285,12 @@
   function drawCompare(box, counts, weights, value, label) {
     const width = Math.max(260, Math.round($('subj-compare').clientWidth) || 360);
     compareWidth = width;
-    const height = 176;
-    const m = { top: 28, right: 12, bottom: 48, left: 64 };
+    // 縦軸の名前（「区民の割合（%）」「15歳未満の区民の割合（%）」「地点の割合（%）」）は、基準や年代にかかわらず、
+    // 図の左上に横書きで1行置く（縦書きにすると図の高さを超えるため）。その行の分だけ上の余白を広げる。
+    // 図の高さは常に同じなので、切り替えても図の大きさと下の要素の位置は変わらない
+    const titleRow = 22;
+    const height = 153 + titleRow;
+    const m = { top: 24 + titleRow, right: 12, bottom: 45, left: 64 };
     const iw = width - m.left - m.right, ih = height - m.top - m.bottom;
 
     // 施設数ごとの割合（%）。重みが 0 の点は数えない（図の右端は、実際に分布がある最大の施設数）
@@ -1136,7 +1350,7 @@
 
     g.append('line').attr('class', 'ax-base').attr('x1', 0).attr('x2', iw).attr('y1', ih).attr('y2', ih);
     g.append('g').attr('class', 'ax-x').selectAll('text').data(xTicks).join('text')
-      .attr('x', (d) => x(d)).attr('y', ih + 19).attr('text-anchor', 'middle').text((d) => d);
+      .attr('x', (d) => x(d)).attr('y', ih + 18).attr('text-anchor', 'middle').text((d) => d);
     g.append('g').attr('class', 'ax-tick').selectAll('line').data(xTicks).join('line')
       .attr('x1', (d) => x(d)).attr('x2', (d) => x(d)).attr('y1', ih).attr('y2', ih + 5);
 
@@ -1153,11 +1367,11 @@
 
     // 軸の名前と単位
     svgC.append('text').attr('class', 'ax-title')
-      .attr('x', m.left + iw / 2).attr('y', height - 7).attr('text-anchor', 'middle')
+      .attr('x', m.left + iw / 2).attr('y', height - 5).attr('text-anchor', 'middle')
       .text('届く施設数（施設）');
-    svgC.append('text').attr('class', 'ax-title')
-      .attr('transform', 'translate(18,' + (m.top + ih / 2) + ') rotate(-90)').attr('text-anchor', 'middle')
-      .text((state.basis === 'pop' ? '区民' : '地点') + 'の割合（%）');
+    svgC.append('text').attr('class', 'ax-title ax-title-y')
+      .attr('x', 2).attr('y', 17).attr('text-anchor', 'start')
+      .text((state.basis === 'pop' ? currentAge().who : '地点') + 'の割合（%）');
 
     box.replaceChildren(svgC.node());
   }
@@ -1200,7 +1414,14 @@
       .attr('type', 'button')
       .attr('class', 'cat')
       .attr('data-cat', (d) => d.name)
-      .on('click', (event, d) => toggleCat(d.name));
+      .on('click', (event, d) => toggleCat(d.name))
+      // 大区分は年代と一対一には対応しないので、カーソルを重ねる・キーボードでフォーカスすると、小区分と件数を出す
+      .on('mouseenter', (event, d) => showPop({ kind: 'cat', el: event.currentTarget, name: d.name }))
+      .on('mouseleave', (event) => { if (popOwner && popOwner.el === event.currentTarget) hidePop(); })
+      .on('focus', (event, d) => {
+        if (event.currentTarget.matches(':focus-visible')) showPop({ kind: 'cat', el: event.currentTarget, name: d.name });
+      })
+      .on('blur', (event) => { if (popOwner && popOwner.el === event.currentTarget) hidePop(); });
     btn.append('span').attr('class', 'swatch').attr('aria-hidden', 'true');
     btn.append('span').attr('class', 'name').text((d) => d.name);
     btn.append('span').attr('class', 'track').attr('aria-hidden', 'true')
@@ -1307,7 +1528,11 @@
     $('cat-all').addEventListener('click', () => setState({ cats: new Set(data.catList.map((c) => c.name)) }));
     $('cat-none').addEventListener('click', () => setState({ cats: new Set() }));
 
+    // ヒントは Esc で消せる。スクロール（パネルでもページ全体でも）でも消す（置いた位置からずれるため）
+    window.addEventListener('scroll', () => { if (popOwner && scrollSig() !== popSig) hidePop(); }, true);
+
     document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && popOwner) { hidePop(); return; }
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const t = event.target;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;

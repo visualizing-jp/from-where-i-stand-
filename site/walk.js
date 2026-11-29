@@ -673,6 +673,73 @@
     return { lon: lonOut, lat: latOut, block: blockOut, weight: weightOut };
   }
 
+  // ---------------------------------------------------------------- 格子点ごとの重み
+
+  /**
+   * 町丁目ごとの値を格子点に配る（gridReach.weight と weightsFor が共有する、配り方の実装）。
+   * その町丁目の値 ÷ その町丁目の ok = 1 の点の数（ok = 0 の点は 0）。
+   * ok = 1 の点が1つもない町丁目は、fallback（点ごとの重み）があればそれをそのまま使い、
+   * なければその町丁目の全格子点に均等に配る。
+   * block の値は 0 以上 values.length 未満であること（呼ぶ側で確かめる）。
+   */
+  function spreadByBlock(block, ok, values, fallback) {
+    var np = block.length;
+    var nb = values.length;
+    var okCount = new Int32Array(nb);
+    var allCount = new Int32Array(nb);
+    var i;
+    for (i = 0; i < np; i++) {
+      allCount[block[i]]++;
+      if (ok[i]) okCount[block[i]]++;
+    }
+    var out = new Float64Array(np);
+    for (i = 0; i < np; i++) {
+      var b = block[i];
+      if (okCount[b] > 0) {
+        out[i] = ok[i] ? values[b] / okCount[b] : 0;
+      } else if (fallback) {
+        out[i] = fallback[i];
+      } else {
+        out[i] = values[b] / allCount[b];
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 町丁目ごとの値（blockValues。年代別の人口など）を、格子点の重みに配る。
+   * 配り方は gridReach.weight と同じ：その町丁目の値 ÷ その町丁目の ok = 1 の格子点の数（ok = 0 の点は 0）。
+   * ok = 1 の点が1つもない町丁目は、その町丁目の全格子点に均等に配る。格子点が1つもない町丁目の値は配られない。
+   * blockValues の長さは町丁目の数。格子点の block がそれに収まらないときは RangeError。
+   * （grid は町丁目の数をもたないので、末尾の町丁目に格子点がないときの「長すぎる」は見分けられない。）
+   * blockValues の値は 0 以上の有限の数。そうでなければ TypeError。入力は書き換えない。
+   */
+  function weightsFor(grid, ok, blockValues) {
+    if (!grid || !grid.block || !grid.lon) throw new TypeError('weightsFor: grid に lon と block が必要です');
+    if (!ok || ok.length !== grid.lon.length) {
+      throw new RangeError('weightsFor: ok の長さが格子点の数（' + (grid.lon ? grid.lon.length : 0) + '）と合いません');
+    }
+    if (!blockValues || !(blockValues.length >= 0)) throw new TypeError('weightsFor: blockValues は配列にしてください');
+    var nb = blockValues.length;
+    var np = grid.lon.length;
+    var i;
+    for (i = 0; i < np; i++) {
+      var b = grid.block[i];
+      if (!(b >= 0 && b < nb) || (b | 0) !== b) {
+        throw new RangeError('weightsFor: blockValues の長さ（' + nb + '）が町丁目の数と合いません（格子点 ' + i + ' の町丁目の番号は ' + b + '）');
+      }
+    }
+    var values = new Float64Array(nb);
+    for (i = 0; i < nb; i++) {
+      var v = blockValues[i];
+      if (typeof v !== 'number' || !isFinite(v) || v < 0) {
+        throw new TypeError('weightsFor: blockValues[' + i + '] が 0 以上の有限の数ではありません（' + v + '）');
+      }
+      values[i] = v;
+    }
+    return spreadByBlock(grid.block, ok, values, null);
+  }
+
   // ---------------------------------------------------------------- 格子点ごとの到達
 
   /**
@@ -681,6 +748,7 @@
    * 150 m 以内にノードがない格子点は ok = 0（届く施設なし）。
    * weight は ok を反映した人口の重み：その町丁目の人口 ÷ その町丁目の ok = 1 の点の数（ok = 0 の点は 0）。
    * ok = 1 の点が1つもない町丁目は grid.weight をそのまま使う。
+   * 重みの配り方は weightsFor と同じ実装（spreadByBlock）。
    */
   function gridReach(graph, snap, grid, maxM) {
     var np = grid.lon.length;
@@ -726,27 +794,20 @@
     }
     start[np] = size;
 
-    // 人口の重み：町丁目ごとに、人口 ÷ ok = 1 の点の数
-    var nb = 0;
+    // 人口の重み：町丁目ごとに、人口 ÷ ok = 1 の点の数（配り方は weightsFor と同じ実装 spreadByBlock）。
+    // 町丁目の人口は、grid.weight をその町丁目の点について足したもの。
+    // ok = 1 の点がない町丁目は、grid.weight をそのまま使う。
+    var weight;
     var i2;
-    if (grid.block) {
+    if (!grid.block) {
+      weight = new Float64Array(np);
+      for (i2 = 0; i2 < np; i2++) weight[i2] = ok[i2] ? grid.weight[i2] : 0;
+    } else {
+      var nb = 0;
       for (i2 = 0; i2 < np; i2++) if (grid.block[i2] + 1 > nb) nb = grid.block[i2] + 1;
-    }
-    var popSum = new Float64Array(nb);
-    var okCount = new Int32Array(nb);
-    for (i2 = 0; i2 < np && grid.block; i2++) {
-      popSum[grid.block[i2]] += grid.weight[i2];
-      if (ok[i2]) okCount[grid.block[i2]]++;
-    }
-    var weight = new Float64Array(np);
-    for (i2 = 0; i2 < np; i2++) {
-      if (!grid.block) {
-        weight[i2] = ok[i2] ? grid.weight[i2] : 0;
-      } else if (okCount[grid.block[i2]] > 0) {
-        weight[i2] = ok[i2] ? popSum[grid.block[i2]] / okCount[grid.block[i2]] : 0;
-      } else {
-        weight[i2] = grid.weight[i2];
-      }
+      var popSum = new Float64Array(nb);
+      for (i2 = 0; i2 < np; i2++) popSum[grid.block[i2]] += grid.weight[i2];
+      weight = spreadByBlock(grid.block, ok, popSum, grid.weight);
     }
 
     return { maxM: maxM, start: start, fac: facBuf.slice(0, size), m: mBuf.slice(0, size), ok: ok, weight: weight };
@@ -802,6 +863,7 @@
     facilityMetersFromDist: facilityMetersFromDist,
     buildGrid: buildGrid,
     gridReach: gridReach,
+    weightsFor: weightsFor,
     countReach: countReach,
     shareBelow: shareBelow
   };
