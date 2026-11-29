@@ -168,8 +168,16 @@ KotoWalk.countReach(gridReach, facMask, limitM) -> Int32Array(点数)
 KotoWalk.shareBelow(counts, weights, value) -> {below, equal}
     // weights の合計に対する割合（0〜1）。below: counts < value、equal: counts == value
     // 重みが 0 の点は結果に影響しない
+
+KotoWalk.blockStats(grid, ok, counts, blockCount) -> {n: Int32Array, min: Float64Array, median: Float64Array, max: Float64Array}
+    // 町丁目ごとに、その町丁目の ok = 1 の格子点の counts（countReach の結果）をまとめる。配列の長さはどれも blockCount（町丁目の数）
+    // n: ok = 1 の格子点の数。min・max: 最小と最大
+    // median: 中央値。n が奇数のときは小さい順に並べた中央の値、偶数のときは中央の2つの平均（小数 .5 になることがある）
+    // n = 0 の町丁目は min・median・max が NaN
 ```
 
 区内全体との比較では、人口基準の重みに `gridReach.weight` を使い、面積基準の重みには `gridReach.ok`（ok = 1 の点を 1、ok = 0 の点を 0）を使います。
 年代を選んだときの人口基準の重みは、`KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値)` です。
 
+
+町丁目の比較では、`KotoWalk.blockStats(grid, gridReach.ok, KotoWalk.countReach(gridReach, facMask, 分数 × 80), 町丁目の数)` を使います。

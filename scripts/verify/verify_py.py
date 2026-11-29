@@ -12,6 +12,10 @@ notes/data-contract.md の定義だけから書き起こしてある。walk.js �
 年代別（8〜11）: weightsFor の定義（その町丁目の値 ÷ その町丁目の ok=1 の点の数、ok=1 の点がない町丁目は全点に均等、
   格子点のない町丁目の値は配られない）から weights_for を書き、age の4年代・pop・大区分「子育て」だけの数え直しを出す。
 
+町丁目ごとの集計（12）: blockStats の定義（町丁目ごとに、ok=1 の格子点の「届く施設数」の n・最小・中央値・最大。
+  中央値は、n が奇数なら小さい順の中央の値、偶数なら中央の2つの平均、n=0 なら min・median・max は NaN）から block_stats を書き、
+  全大区分・5/10/15分と、大区分「子育て」だけ・10分の4通りを出す。中央値は statistics.median（JS の実装とは別の求め方）。
+
 使い方: python3 -I scripts/verify/verify_py.py [--out scripts/verify/out/py.json]
 """
 import argparse
@@ -19,6 +23,7 @@ import heapq
 import json
 import math
 import os
+import statistics
 import sys
 import time
 
@@ -233,6 +238,28 @@ def weights_for(block, ok, values):
     return w
 
 
+def block_stats(block, ok, counts, block_count):
+    """町丁目ごとの n・min・median・max（データ契約の blockStats の定義から書き起こした）。
+    その町丁目の ok=1 の格子点の counts だけを集め、statistics.median で中央値を求める
+    （奇数個なら中央の値、偶数個なら中央の2つの平均）。n=0 の町丁目は min・median・max を None（NaN の代わり）にする。"""
+    vals = [[] for _ in range(block_count)]
+    for b, o, c in zip(block, ok, counts):
+        if o:
+            vals[b].append(int(c))
+    n, mn, md, mx = [], [], [], []
+    for v in vals:
+        n.append(len(v))
+        if v:
+            mn.append(min(v))
+            md.append(float(statistics.median(v)))
+            mx.append(max(v))
+        else:
+            mn.append(None)
+            md.append(None)
+            mx.append(None)
+    return dict(n=n, min=mn, median=md, max=mx)
+
+
 def share_below_equal(counts, weights, value):
     """weights の合計に対する、counts < value と counts == value の割合（0〜1）。"""
     c = np.asarray(counts)
@@ -397,6 +424,13 @@ def main():
             cm = cc_counts[str(m)]
             share_cc[o['name']][str(m)] = dict(value=vc, **{k: share_below_equal(cm, w_by[k], vc) for k in ['all'] + AGE_KEYS})
 
+    # ---- 12: 町丁目ごとの集計（blockStats の定義から書き起こし） -----------------------------
+    nb = len(feats)
+    stats_conds = [('all', m, counts[str(m)]) for m in MINUTES] + [(CHILDCARE_CAT, 10, cc_counts['10'])]
+    block_stats_out = dict(names=[f['properties']['name'] for f in feats],
+                           conditions={'%s_%d' % (cat, m): dict(cat=cat, minutes=m, **block_stats(grid['block'], grid['ok'], c, nb))
+                                       for cat, m, c in stats_conds})
+
     out = dict(
         impl='py', constants=dict(M_PER_DEG_LON=M_PER_DEG_LON, M_PER_DEG_LAT=M_PER_DEG_LAT, SPEED=SPEED),
         fac=fac_cand, origins=origins, walk_ext=walk_ext, circle_ext=circle_ext,
@@ -405,7 +439,8 @@ def main():
                   cand_count=[len(c) for c in gcand], edge=gedge, meta=gmeta),
         grid_counts=counts, grid_fac=[[[f, round(d, 4)] for f, d in lst] for lst in gridfac_ext], share=share,
         age=dict(weights=age_w, weight_sum=age_w_sum, block_sum=age_block_sum, pop_weights=pop_w, pop_weight_sum=float(np.sum(pop_w)),
-                 synthetic=synthetic, share=share_age, childcare=dict(n_facilities=len(cc_ids), counts=cc_counts, share=share_cc)))
+                 synthetic=synthetic, share=share_age, childcare=dict(n_facilities=len(cc_ids), counts=cc_counts, share=share_cc)),
+        block_stats=block_stats_out)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
