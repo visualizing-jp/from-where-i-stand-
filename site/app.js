@@ -31,6 +31,9 @@
  *     値は KotoWalk.blockStats(grid, gridReach.ok, countReach(...), 町丁目の数)（computeBlocks()。分数・絞り込み・gridReach が変わったときだけ計算し直す）。
  *     地図は町丁目の面を中央値の5段階で塗り分け（class choro-0〜4、色は CSS の変数。人口 0 の町丁目は灰色に斜線、class is-nopop。順位・見出し・色の区切りは人が住む町丁目だけで決める）、パネルは見出し・絞り込み・一覧（#blocks-list）。
  *     行・面のクリックは、その町丁目の代表点（cx, cy）を地点にして主観視点へ移る。
+ *     チャート（state.blockDisplay === 'chart'）：地図の場所（#map）に、地図の代わりに図（svg#blocks-chart）を出す（drawBlocksChart）。
+ *       並び・順位・色の段階・値は computeBlocks() の rows / orders / bins をそのまま使う（地図と一覧と同じ判定）。ツールチップは blockTooltipText()、強調は highlightBlock()、クリックは selectBlock()。
+ *       凡例は図の下（placeBlocksLegend）。図は render() のたびに、#map の大きさで描き直す。
  *   - 地名（layers.places）：町名 45 と町丁目名 155 の text を1回だけ作り、倍率 k が placeSwitchK 以上のときは町丁目名、
  *     未満のときは町名を出す。文字の大きさと縁取りは 1/k 倍にして、画面上で 14px に保つ。
  *     どれを出すかは updatePlaceLabels() が、拡大・移動のたびに、人口の多い順に、画面上の外接矩形が
@@ -102,6 +105,17 @@
   const BLOCK_LOW_TEXT = '1 未満';             // 凡例の1段目（中央値が 1 未満）
   const BLOCK_NOPOP_TEXT = '人口 0（順位なし）';   // 凡例の斜線の見本
   const CATS_NONE_TEXT = '大区分を1つ以上選ぶと、比較を表示します';
+  // 町丁目の比較のチャート（寸法はすべて画面上の px。図は #map の大きさで描き、1 単位 = 1px）
+  const CHART_FONT_PX = 15;          // 目盛りの数値・軸の名前・町丁目名の文字（仕様：目盛りは 15px 以上、そのほかは 14px 以上）
+  const CHART_TOP_PX = 34;           // 図の上の余白のうち、軸の名前の1行ぶん。町丁目名の行（CHART_LABEL_ROWS 行）は、この下に足す
+  const CHART_LABEL_ROWS = 2;        // 印の上に町丁目名を書く行の数（名前どうしが同じ場所に集まるとき、1行上げて置ける）
+  const CHART_BOTTOM_PX = 38;        // 横軸の下の余白：並びの向きと「人口 0」の1行
+  const CHART_RIGHT_PX = 10;
+  const CHART_GAP_PX = 16;           // 人が住む町丁目と、人口 0 の町丁目のまとまりのあいだ
+  const CHART_LABEL_H = 22;          // 町丁目名の1行の高さ（15px の文字の外接矩形が収まる高さ）
+  const CHART_AXIS_TITLE = '届く施設数（点＝町内の中央値、線＝最小〜最大）';
+  const CHART_NOPOP_TEXT = '人口 0';
+  const CHART_HERE_PREFIX = 'いまの地点：';
   const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
 
   // 地名（地図の上の文字）
@@ -125,6 +139,7 @@
     view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）| 'blocks'（町丁目の比較。切り替えの外、上段の右端のボタン #btn-blocks から入る）
     blocksFrom: 'overview', // 町丁目の比較に入る前の視点（'overview' | 'subjective'）。#btn-blocks と 3 キーをもう一度押すと、ここへ戻る
     blockSort: 'desc',     // 町丁目の比較の一覧の並び：'desc'（多い順）| 'asc'（少ない順）
+    blockDisplay: 'map',   // 町丁目の比較で、地図の場所に出すもの：'map'（地図）| 'chart'（チャート）。町丁目の比較を出入りしても保つ（俯瞰・主観では常に地図）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
     point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルはその地点の町丁目名（pointLabel）
@@ -161,6 +176,8 @@
   let blocksListKey = null;   // 一覧を最後に作ったときの条件（同じなら作り直さない）
   let blocksListSort = null;  // 一覧を最後に作ったときの並び（変わったら先頭、または「いまの地点」の行へスクロールし直す）
   let blocksPainted = false;  // 地図の町丁目を中央値で塗り分けているか
+  let chartSvg = null;        // チャートの svg#blocks-chart（d3 の選択。チャートのときだけ DOM にある）
+  let chartInfo = null;       // いま描いているチャート（drawBlocksChart）。地図のとき・図の代わりに案内を出しているときは null
   let lastView = null;        // 直前の render() の視点（町丁目の比較に入ったときを見分ける）
   let pointBlockCache = { key: null, index: -1 };
   let blockIndexByKey = new Map();
@@ -646,17 +663,23 @@
     if (!loaded) return;
     clearHover();
     renderHeader();
+    // 地図の場所の大きさは、操作の帯と凡例の出入り（凡例はチャートのとき図の下）で変わる。大きさを測る前に、それらを決めておく
+    const chartOn = state.view === 'blocks' && state.blockDisplay === 'chart';
+    mapEl.classList.toggle('is-chart', chartOn);
+    if (state.view !== 'blocks') leaveBlocksView();
+    else prepareBlocksLegend();
     syncLayout();            // 操作の帯の出入りで地図の大きさが変わったら、投影を作り直す
+    if (!chartOn) measureUiRects();      // チャートのあいだは地図のボタンが隠れて大きさが 0 なので、地図に戻ったときに測り直す
     renderFilter();
     renderCamera();
     const entering = state.view === 'blocks' && lastView !== 'blocks';
-    if (state.view !== 'blocks') leaveBlocksView();
     if (state.view === 'overview') {
       renderOverviewMap();
       renderOverviewPanel();
     } else if (state.view === 'blocks') {
       renderBlocksMap();
       renderBlocksPanel(entering);
+      renderBlocksDisplay();
     } else {
       renderSubjectiveMap();
       renderSubjectivePanel();
@@ -713,6 +736,8 @@
     reset.disabled = subj && !state.point;
 
     $('labels-toggle').setAttribute('aria-pressed', String(state.labels));
+    $('blocks-mode-map').setAttribute('aria-pressed', String(state.blockDisplay === 'map'));
+    $('blocks-mode-chart').setAttribute('aria-pressed', String(state.blockDisplay === 'chart'));
   }
 
   // 大区分のボタンに出す件数。
@@ -1584,11 +1609,14 @@
   }
 
   // 町丁目の強調：地図の縁と一覧の行を同時に。idx = null で消す。一覧はスクロールしない（カーソルが地図を横切るたびに一覧が動かないように）
-  function highlightBlock(idx) {
+  // チャートのときは、地図の縁の代わりに、図の同じ印を強調する。withName = true（一覧の行から重ねたとき）は、その町丁目名を印の上に出す
+  function highlightBlock(idx, withName) {
     document.querySelectorAll('#blocks-ul .block-row.is-hover').forEach((e) => e.classList.remove('is-hover'));
     if (highlightSel) highlightSel.attr('display', 'none');
+    clearChartHover();
     if (idx == null || idx < 0 || state.view !== 'blocks' || !data.blocks) return;
-    highlightSel.attr('d', path(data.blocks.features[idx])).attr('display', null);
+    if (chartInfo) chartHover(idx, !!withName);
+    else highlightSel.attr('d', path(data.blocks.features[idx])).attr('display', null);
     const row = document.querySelector('#blocks-ul .block-row[data-index="' + idx + '"]');
     if (row) row.classList.add('is-hover');
   }
@@ -1607,6 +1635,8 @@
   function leaveBlocksView() {
     $('blocks-list').hidden = true;
     $('blocks-legend').hidden = true;
+    removeBlocksChart();
+    $('blocks-chart-msg').hidden = true;
     blocksListKey = null;
     blocksListSort = null;
     if (blocksPainted) {
@@ -1637,13 +1667,20 @@
     // 1段目（濃い緑の縁取り）は、隣の面の白い縁に隠れないよう前に出す
     blockSel.filter('.choro-0').raise();
     blocksPainted = true;
-    renderBlocksLegend(none ? null : b);
   }
 
-  // 凡例の置き場所：幅 800px 以上は地図の左下に重ねる。幅 800px 未満は地図の下（出典の上）に横に並べる
+  // 凡例（町丁目の比較）：置き場所と中身。地図の場所の大きさを測る前に決める（render() の先頭）
+  function prepareBlocksLegend() {
+    const b = computeBlocks();
+    renderBlocksLegend(!b || b.maskCount === 0 ? null : b);
+  }
+
+  // 凡例の置き場所：幅 800px 以上の地図は、地図の左下に重ねる。幅 800px 未満の地図と、チャート（幅によらず）は、図に重ねず、その下（出典の上）に横に並べる
   function placeBlocksLegend() {
     const box = $('blocks-legend'), map = $('map');
-    if (narrow.matches) {
+    const below = narrow.matches || (state.view === 'blocks' && state.blockDisplay === 'chart');
+    box.classList.toggle('is-below', below);
+    if (below) {
       if (box.parentNode !== map.parentNode) map.parentNode.insertBefore(box, $('source'));
     } else if (box.parentNode !== map) {
       map.insertBefore(box, $('map-status'));
@@ -1696,20 +1733,27 @@
     renderBlocksList(b, entering);
   }
 
+  // 一覧と図の代わりに出す案内（比較する値がないとき）。なければ null
+  function blocksNotice(b) {
+    if (walk.error) return { text: walk.error, cls: 'is-error' };
+    if (walk.gridStatus === 'error') return { text: '区内全体の計算に失敗しました。', cls: 'is-error' };
+    if (!b) return { text: '区内全体を計算中' };          // 格子点ごとの計算が終わるまで
+    if (b.maskCount === 0) return { text: CATS_NONE_TEXT };
+    return null;
+  }
+
   // 町丁目の一覧：順位、町丁目名、横棒（中央値。その上に最小〜最大の線）、値「12（3〜20）」
   function renderBlocksList(b, entering) {
     const msg = $('blocks-msg'), ul = $('blocks-ul');
-    const say = (text, cls) => {
-      msg.textContent = text;
-      msg.className = 'subj-message' + (cls ? ' ' + cls : '');
+    const notice = blocksNotice(b);
+    if (notice) {
+      msg.textContent = notice.text;
+      msg.className = 'subj-message' + (notice.cls ? ' ' + notice.cls : '');
       msg.hidden = false;
       ul.hidden = true;
       blocksListKey = null;
-    };
-    if (walk.error) { say(walk.error, 'is-error'); return; }
-    if (walk.gridStatus === 'error') { say('区内全体の計算に失敗しました。', 'is-error'); return; }
-    if (!b) { say('区内全体を計算中'); return; }          // 格子点ごとの計算が終わるまで
-    if (b.maskCount === 0) { say(CATS_NONE_TEXT); return; }
+      return;
+    }
     msg.hidden = true;
     ul.hidden = false;
 
@@ -1797,9 +1841,324 @@
     }
   }
 
+
+  // --- 町丁目の比較：チャート（地図の場所に、地図の代わりに出す）---
+  // 横に町丁目を1つずつ並べ、縦軸は届く施設数（0 から全町丁目の「最大」の最大値まで）。町丁目ごとに、最小〜最大を縦の線、中央値を点で描く。
+  // 並び・値・色の段階は computeBlocks() の結果をそのまま使う（地図と一覧と同じ判定。ここで判定し直さない）。
+  // chartInfo：{order, labeled, yMax, cw, left, pitch, cols, fixed（名前を置けない場所）, items・picks（ずっと出している名前とその位置）, root, hl, hoverLayer, ...}
+  //   cols[k] = {i（町丁目の添字）, key, r（computeBlocks の行）, k, x（列の中心）, top（印の上端の y）, nopop, g（列の <g class="bc-col">）}、左から右へ
+
+  function removeBlocksChart() {
+    if (chartSvg) chartSvg.remove();
+    chartSvg = null;
+    chartInfo = null;
+  }
+
+  function clearChartHover() {
+    if (!chartInfo) return;
+    chartInfo.root.selectAll('.bc-col.is-hover').classed('is-hover', false);
+    chartInfo.hl.attr('display', 'none');
+    chartInfo.hoverLayer.selectAll('*').remove();
+    if (chartInfo.moved) {          // 重ねた名前のために動かした、ずっと出している名前を、元の位置に戻す
+      chartInfo.items.forEach((it, k) => placeChartLabel(it, chartInfo.picks[k]));
+      chartInfo.moved = false;
+    }
+  }
+
+  // 地図の場所に出すもの：チャートのときは図（比較する値がないときは、図の代わりに案内）、地図のときは何も足さない
+  function renderBlocksDisplay() {
+    const msg = $('blocks-chart-msg');
+    if (!(state.view === 'blocks' && state.blockDisplay === 'chart')) {
+      removeBlocksChart();
+      msg.hidden = true;
+      return;
+    }
+    const b = computeBlocks();
+    const notice = blocksNotice(b);
+    if (notice) {
+      removeBlocksChart();
+      msg.textContent = notice.text;
+      msg.className = 'chart-msg' + (notice.cls ? ' ' + notice.cls : '');
+      msg.hidden = false;
+      return;
+    }
+    msg.hidden = true;
+    drawBlocksChart(b);
+  }
+
+  const rectsHit = (a, b, pad) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+
+  // 線分 sg（引き出し線）が、矩形 r（のまわり pad）に入るか
+  function segHitsRect(sg, r, pad) {
+    const xa = r.x - pad, ya = r.y - pad, xb = r.x + r.w + pad, yb = r.y + r.h + pad;
+    const dx = sg.x2 - sg.x1, dy = sg.y2 - sg.y1;
+    let t0 = 0, t1 = 1;
+    for (const [p, q] of [[-dx, sg.x1 - xa], [dx, xb - sg.x1], [-dy, sg.y1 - ya], [dy, yb - sg.y1]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return true;
+  }
+
+  // 置き場所 a（{box, seg}。box = 名前の矩形、seg = 引き出し線または null）と b が重なるか
+  const labelsHit = (a, b) => rectsHit(a.box, b.box, 3) || (a.seg && segHitsRect(a.seg, b.box, 2)) || (b.seg && segHitsRect(b.seg, a.box, 2));
+
+  // 町丁目名の置き場所の候補（ほかの名前を考えない）。名前は、その横の範囲にある印のどれよりも上に置く（印と重ねない）。
+  // 名前が列の真上から左右にずれたとき、上に上がったときは、名前の下の縁から列の印の上端まで、引き出し線（seg）を引く。
+  // 軸の名前・人口 0 のまとまりなどの置けない場所（obstacles）と重なる位置は除く。列の真上からのずれと、引き出し線が短い順に並べて返す
+  function labelCandidates(col, w, obstacles) {
+    const info = chartInfo, H = CHART_LABEL_H;
+    const mid = col.x - w / 2;
+    const lo = Math.max(info.left - 2, col.x - w - 40), hi = Math.max(info.left - 2, Math.min(info.cw - 2 - w, col.x + 40));
+    const clampX = (v) => Math.min(Math.max(v, lo), hi);
+    const xs = [clampX(mid)];
+    for (let x0 = clampX(lo); x0 < hi + 3; x0 += 3) xs.push(clampX(x0));
+    const out = [];
+    const obs = col.nopop ? obstacles.filter((q) => !q.band) : obstacles;
+    for (const x0 of xs) {
+      // この横の範囲（x0〜x0+w）にある、すべての列の印の上端のうち、いちばん上
+      let minTop = col.top;      // 名前は、その町丁目自身の印よりも上（横にずれて、自分の列が範囲の外になっても）
+      for (const c of info.cols) if (c.x >= x0 - info.pitch / 2 && c.x <= x0 + w + info.pitch / 2 && c.top < minTop) minTop = c.top;
+      // 縦の位置：すぐ上（up = 0）、その上の行（up = 1）、図の上の余白の行（どの印よりも上。長い引き出し線になる）
+      const bottoms = [];
+      for (let up = 0; up < info.rows; up++) bottoms.push({ bottom: minTop - 6 - up * (H + 3), up });
+      for (let row = 0; row < info.rows; row++) bottoms.push({ bottom: Math.min(info.plotTop - 6 - row * (H + 3), minTop - 6), up: row + 1 });
+      for (const { bottom, up } of bottoms) {
+        const y0 = bottom - H;
+        if (y0 < 2) continue;
+        const covers = col.x >= x0 + 2 && col.x <= x0 + w - 2;
+        const leader = !covers || col.top - bottom > 7;
+        const px = Math.min(Math.max(col.x, x0 + 4), x0 + w - 4);
+        const cand = { x0, y0, bottom, up, box: { x: x0, y: y0, w, h: H }, seg: leader ? { x1: px, y1: bottom, x2: col.x, y2: col.top - 1 } : null };
+        if (obs.some((q) => labelsHit(cand, q))) continue;
+        cand.cost = Math.abs(x0 - mid) * (covers ? 1 : 2) + up * 40 + (leader ? (col.top - bottom) * 1.2 + (px !== col.x ? 30 + Math.abs(px - col.x) * 2 : 0) : 0);
+        out.push(cand);
+      }
+    }
+    return out.sort((a, b) => a.cost - b.cost).slice(0, 240);
+  }
+
+  // 列の真上に置けないときの置き場所（図が極端に小さいなど、候補が1つもないとき）
+  function fallbackLabelPos(col, w) {
+    const info = chartInfo, H = CHART_LABEL_H;
+    const x0 = Math.min(Math.max(col.x - w / 2, info.left - 2), info.cw - 2 - w), bottom = col.top - 6, y0 = Math.max(2, bottom - H);
+    return { x0, y0, bottom, up: 0, cost: 0, failed: true, box: { x: x0, y: y0, w, h: H }, seg: null };
+  }
+
+  // 複数の名前を、互いに重ならないように（引き出し線も含めて）置く。合計の cost がいちばん小さい組み合わせ。なければ null。
+  // 候補の少ない名前から順に決め、まだ決めていない名前に置ける候補が残らない選び方は、先に除く
+  function chooseLabelPositions(items, obstacles) {
+    const cands = items.map((it) => labelCandidates(it.col, it.w, obstacles));
+    if (cands.some((c) => !c.length)) return null;
+    const n = items.length;
+    const order = items.map((_, i) => i).sort((a, b) => cands[a].length - cands[b].length);
+    let best = null, nodes = 0;
+    const chosen = [], picked = new Array(n);
+    (function dfs(k, cost) {
+      if (k === n) { best = { cost, picks: picked.slice() }; return; }
+      const i = order[k];
+      for (const c of cands[i]) {
+        if (best && cost + c.cost >= best.cost) break;
+        if (++nodes > 100000) return;          // 探索が長引くときは打ち切る（そこまでに見つけた最良の組み合わせ、なければ置けなかったとして扱う）
+        if (chosen.some((p) => labelsHit(p, c))) continue;
+        let dead = false;
+        for (let kk = k + 1; kk < n && !dead; kk++) {
+          dead = !cands[order[kk]].some((z) => !labelsHit(z, c) && chosen.every((p) => !labelsHit(p, z)));
+        }
+        if (dead) continue;
+        chosen.push(c);
+        picked[i] = c;
+        dfs(k + 1, cost + c.cost);
+        chosen.pop();
+      }
+    })(0, 0);
+    return best ? best.picks : null;
+  }
+
+  // 町丁目名の文字を作って、幅を測る（位置は placeChartLabel で決める）
+  function makeChartLabel(parent, col, text, cls) {
+    const g = parent.append('g').attr('class', 'bc-label ' + cls).attr('data-key', col.key);
+    const t = g.append('text').attr('class', 'bc-name').text(text);
+    return { col, g, t, w: Math.ceil(t.node().getComputedTextLength()) + 2 };
+  }
+
+  function placeChartLabel(it, pos) {
+    it.g.selectAll('.bc-leader').remove();
+    if (pos.seg) it.g.insert('line', 'text').attr('class', 'bc-leader').attr('x1', pos.seg.x1).attr('y1', pos.seg.y1).attr('x2', pos.seg.x2).attr('y2', pos.seg.y2);
+    it.t.attr('x', pos.x0 + 1).attr('y', pos.y0 + CHART_LABEL_H - 5);
+  }
+
+  // 一覧の行・図の印にカーソルを重ねた（フォーカスした）とき：図の同じ印を強調する。withName は、その町丁目名を印の上に出す（すでに出している名前は重ねない）。
+  // 名前は、ずっと出している名前と合わせて置き直す（同じ場所に集まるときは、ずっと出している名前が左右にずれたり、1行上がったりする。カーソルを外すと元に戻る）
+  function chartHover(idx, withName) {
+    const info = chartInfo, col = info.colByIndex.get(idx);
+    if (!col) return;
+    col.g.classed('is-hover', true);
+    info.hl.attr('x', col.x - info.hlW / 2).attr('width', info.hlW).attr('display', null);
+    if (withName && !info.labeled.includes(col.key)) {
+      const it = makeChartLabel(info.hoverLayer, col, col.r.name, 'is-hover');
+      const joint = chooseLabelPositions([it].concat(info.items), info.fixed);
+      if (joint) {
+        placeChartLabel(it, joint[0]);
+        info.items.forEach((x, k) => placeChartLabel(x, joint[k + 1]));
+        info.moved = true;
+      } else {
+        placeChartLabel(it, labelCandidates(col, it.w, info.fixed.concat(info.picks))[0] || fallbackLabelPos(col, it.w));
+      }
+    }
+  }
+
+  function drawBlocksChart(b) {
+    const rows = CHART_LABEL_ROWS;
+    removeBlocksChart();
+    const rect = mapEl.getBoundingClientRect();
+    const cw = Math.max(1, Math.round(rect.width)), chh = Math.max(1, Math.round(rect.height));
+    const F = CHART_FONT_PX;
+
+    // 並びは一覧と同じ（人が住む町丁目は state.blockSort の順、そのあとに間を空けて人口 0 の町丁目。計算できない町丁目は描かない）
+    const living = b.orders[state.blockSort];
+    const nopop = b.orders.nopop.filter((i) => b.rows[i].valid);
+    const order = living.concat(nopop);
+    const yMax = b.axisMax;
+    const scaleMax = Math.max(1, yMax);
+
+    const plotTop = CHART_TOP_PX + rows * (CHART_LABEL_H + 3) + 4;
+    const plotH = Math.max(60, chh - plotTop - CHART_BOTTOM_PX);
+    const plotBottom = plotTop + plotH;
+    const y = d3.scaleLinear().domain([0, scaleMax]).range([plotBottom, plotTop]);
+    // 目盛りは整数（届く施設数は整数。最大が小さいときは 1 件刻み）
+    const tickStep = Math.max(1, d3.tickIncrement(0, scaleMax, Math.max(3, Math.min(8, Math.floor(plotH / 48)))));
+    const ticks = d3.range(0, scaleMax + 1e-9, tickStep);
+    const left = Math.round(String(ticks[ticks.length - 1]).length * F * 0.6 + 16);
+    const gap = living.length && nopop.length ? CHART_GAP_PX : 0;
+    const pitch = (cw - left - CHART_RIGHT_PX - gap) / Math.max(1, order.length);
+    const xOf = (k) => left + (k + 0.5) * pitch + (k >= living.length ? gap : 0);
+    // 印の太さ：列の間隔に合わせる（間隔が広いほど太く）。線は 1.5px 以上で、隣と重ならない。点は、白い縁取り（1px）を含む直径を、
+    // 間隔 + 0.3px（塗りの部分は隣と重ならない）、4.5px 以上 6.5px 以下にする（間隔が 4.5px 未満の幅では、点は隣と重なるが、並びの曲線として読める）
+    const dotD = Math.max(4.5, Math.min(6.5, pitch + 0.3));
+    const lineW = pitch >= 4.5 ? 2 : 1.5;
+    const sw0 = dotD >= 5.5 ? 1.5 : 1.2;       // 1段目の点の縁取り
+    const hlW = Math.max(pitch, 8);
+
+    const cur = currentBlockIndex();
+    const cols = order.map((i, k) => {
+      const r = b.rows[i];
+      return { i, key: r.key, r, k, x: xOf(k), top: y(r.max) - Math.max(dotD / 2, 1), nopop: k >= living.length };
+    });
+    const colByIndex = new Map(cols.map((c) => [c.i, c]));
+
+    const root = d3.select(mapEl).insert('svg', '#tooltip')
+      .attr('id', 'blocks-chart').attr('class', 'blocks-chart').attr('role', 'img')
+      .attr('viewBox', '0 0 ' + cw + ' ' + chh)
+      .style('--bc-line-w', lineW + 'px').style('--bc-sw0', sw0 + 'px');
+    chartSvg = root;
+
+    // 名前を書く町丁目：いちばん多い町丁目、人が住む町丁目のうちいちばん少ない町丁目（同じ値のときは並びの端のもの）、地点が選ばれているときはその地点の町丁目
+    const desc = state.blockSort === 'desc';
+    const most = living.length ? (desc ? living[0] : living[living.length - 1]) : -1;
+    const least = living.length ? (desc ? living[living.length - 1] : living[0]) : -1;
+    const hereIdx = colByIndex.has(cur) ? cur : -1;
+    const labeledIdx = Array.from(new Set([most, least, hereIdx].filter((i) => i >= 0))).sort((a, c) => colByIndex.get(a).k - colByIndex.get(c).k);
+
+    const first = living.length ? b.rows[most] : null, last = living.length ? b.rows[least] : null;
+    root.attr('aria-label', '町丁目ごとの、歩いて' + state.minutes + '分で届く施設数。人が住む ' + living.length + ' 町丁目を' +
+      (desc ? '多い順' : '少ない順') + 'に左から並べ、点が町内の中央値、線が最小から最大です。' +
+      (first ? 'いちばん多いのは ' + first.name + '（中央値 ' + fmtMedian(first.median) + '）、いちばん少ないのは ' + last.name + '（中央値 ' + fmtMedian(last.median) + '）。' : '') +
+      (nopop.length ? '右端に、人口 0 の ' + nopop.length + ' 町丁目をまとめています。' : '') +
+      (hereIdx >= 0 ? 'いまの地点は ' + b.rows[hereIdx].name + '。' : ''));
+
+    // 目盛りの線と数値（15px 以上）、横軸の線
+    const gGrid = root.append('g').attr('class', 'bc-axes');
+    for (const t of ticks) {
+      gGrid.append('line').attr('class', 'bc-grid').attr('x1', left).attr('x2', cw - CHART_RIGHT_PX).attr('y1', y(t)).attr('y2', y(t));
+      gGrid.append('text').attr('class', 'bc-tick').attr('x', left - 7).attr('y', y(t)).attr('dy', '0.35em').text(t);
+    }
+    gGrid.append('line').attr('class', 'bc-baseline').attr('x1', left).attr('x2', cw - CHART_RIGHT_PX).attr('y1', plotBottom).attr('y2', plotBottom);
+
+    // 人口 0 のまとまり：灰色の地、横軸の下にかっこと「人口 0」
+    let nopopX0 = 0, nopopX1 = 0;
+    if (nopop.length) {
+      nopopX0 = xOf(living.length) - pitch / 2 - 3;
+      nopopX1 = xOf(order.length - 1) + pitch / 2 + 3;
+      root.append('rect').attr('class', 'bc-nopop-bg').attr('x', nopopX0).attr('y', plotTop).attr('width', nopopX1 - nopopX0).attr('height', plotH);
+      root.append('path').attr('class', 'bc-bracket')
+        .attr('d', 'M' + nopopX0 + ',' + (plotBottom + 3) + 'V' + (plotBottom + 8) + 'H' + nopopX1 + 'V' + (plotBottom + 3));
+    }
+
+    // 強調の地（1枚だけ。カーソルを重ねた印の後ろに動かす）と、地点の町丁目の青い縦の帯
+    const hl = root.append('rect').attr('class', 'bc-hl').attr('y', plotTop).attr('height', plotH).attr('display', 'none');
+    if (hereIdx >= 0) {
+      const c = colByIndex.get(hereIdx), hw = Math.max(pitch, 10);
+      root.append('rect').attr('class', 'bc-here').attr('data-key', c.key)
+        .attr('x', c.x - hw / 2).attr('y', plotTop).attr('width', hw).attr('height', plotH);
+    }
+
+    // 町丁目ごとの印：最小〜最大の線（.bc-range）と中央値の点（.bc-dot）。列の高さいっぱいが、カーソルに反応する範囲（.bc-hit）
+    const gCols = root.append('g').attr('class', 'bc-cols');
+    const colSel = gCols.selectAll('g.bc-col').data(cols).join('g')
+      .attr('class', (c) => 'bc-col' + (c.nopop ? ' is-nopop' : '') + (c.i === hereIdx ? ' is-current' : ''))
+      .attr('data-key', (c) => c.key)
+      .attr('data-index', (c) => c.i)
+      .on('pointerenter', (event, c) => {
+        showTooltip(event, c.r.name, blockTooltipText(c.i));        // 地図のときと同じ内容
+        highlightBlock(c.i);                                         // 図の印と一覧の同じ行を強調（一覧はスクロールしない）
+      })
+      .on('pointermove', (event) => moveTooltip(event))
+      .on('pointerleave', () => { if (!tooltipPinned) hideTooltip(); highlightBlock(null); })
+      .on('click', (event, c) => selectBlock(c.i));
+    colSel.each(function (c) {
+      const g = d3.select(this);
+      c.g = g;
+      g.append('rect').attr('class', 'bc-hit').attr('x', c.x - pitch / 2).attr('y', plotTop).attr('width', pitch).attr('height', plotH);
+      g.append('line').attr('class', 'bc-range').attr('x1', c.x).attr('x2', c.x).attr('y1', y(c.r.max)).attr('y2', y(c.r.min));
+      const rr = c.nopop ? dotD / 2 - 0.5 : (c.r.level === 0 ? dotD / 2 - sw0 / 2 : dotD / 2 - 0.5);
+      g.append('circle').attr('class', 'bc-dot' + (c.nopop ? ' is-nopop' : ' choro-' + c.r.level)).attr('cx', c.x).attr('cy', y(c.r.median)).attr('r', rr);
+    });
+
+    chartInfo = {
+      order: order.map((i) => b.rows[i].key), labeled: labeledIdx.map((i) => b.rows[i].key), yMax,
+      cw, left, pitch, hlW, cols, colByIndex, fixed: [], items: [], picks: [], moved: false, rows, plotTop, root, hl,
+      hoverLayer: root.append('g').attr('class', 'bc-hover-layer')
+    };
+
+    // 軸の名前（図の左上、横書き1行）と、横軸の下の文字（並びの向き、「人口 0」）
+    const title = root.append('text').attr('class', 'bc-axis-title').attr('x', 4).attr('y', F + 3).text(CHART_AXIS_TITLE);
+    const titleW = Math.ceil(title.node().getComputedTextLength());
+    chartInfo.fixed.push({ box: { x: 2, y: 2, w: titleW + 6, h: F + 8 }, seg: null });
+    if (nopop.length) chartInfo.fixed.push({ box: { x: nopopX0, y: plotTop, w: nopopX1 - nopopX0, h: plotH }, seg: null, band: true });      // 人口 0 のまとまりの上には、名前を置かない（まとまりの上の余白に置く。人口 0 の町丁目の名前は除く）
+
+    const rowY = plotBottom + 8 + F + 2;
+    if (living.length) {
+      const dirText = desc ? '← 多い　　少ない →' : '← 少ない　　多い →';
+      const dir = root.append('text').attr('class', 'bc-dir').attr('y', rowY).text(dirText);
+      const dw = dir.node().getComputedTextLength();
+      const cx = left + (living.length * pitch) / 2;
+      dir.attr('x', Math.max(left, Math.min(cx - dw / 2, cw - CHART_RIGHT_PX - dw)));
+    }
+    if (nopop.length) {
+      const np = root.append('text').attr('class', 'bc-nopop-text').attr('y', rowY).text(CHART_NOPOP_TEXT);
+      const nw = np.node().getComputedTextLength();
+      np.attr('x', Math.min((nopopX0 + nopopX1) / 2 - nw / 2, cw - 3 - nw));
+    }
+
+    // 町丁目名（印の上）：地点の町丁目、いちばん多い町丁目、いちばん少ない町丁目を、互いに重ならない位置へ（1行で置けなければ、2行にして描き直す）
+    const labelLayer = root.append('g').attr('class', 'bc-labels');
+    const spec = [];
+    if (hereIdx >= 0) spec.push([hereIdx, CHART_HERE_PREFIX + b.rows[hereIdx].name, 'is-here']);
+    for (const i of [most, least]) if (i >= 0 && i !== hereIdx && !spec.some((q) => q[0] === i)) spec.push([i, b.rows[i].name, 'is-extreme']);
+    const items = spec.map(([i, text, cls]) => makeChartLabel(labelLayer, colByIndex.get(i), text, cls));
+    const picks = chooseLabelPositions(items, chartInfo.fixed) || items.map((it) => fallbackLabelPos(it.col, it.w));
+    items.forEach((it, k) => placeChartLabel(it, picks[k]));
+    Object.assign(chartInfo, { items, picks });
+    root.node().appendChild(chartInfo.hoverLayer.node());
+  }
+
   function buildBlocksControls() {
     $('blocks-sort-desc').addEventListener('click', () => setState({ blockSort: 'desc' }));
     $('blocks-sort-asc').addEventListener('click', () => setState({ blockSort: 'asc' }));
+    $('blocks-mode-map').addEventListener('click', () => setState({ blockDisplay: 'map' }));
+    $('blocks-mode-chart').addEventListener('click', () => setState({ blockDisplay: 'chart' }));
     const ul = $('blocks-ul');
     const rowOf = (ev) => (ev.target.closest ? ev.target.closest('.block-row') : null);
     ul.addEventListener('click', (ev) => {
@@ -1809,7 +2168,7 @@
     // 行にカーソルを重ねる・フォーカスすると、地図の同じ町丁目を強調する
     ul.addEventListener('mouseover', (ev) => {
       const row = rowOf(ev);
-      if (row && !row.classList.contains('is-hover')) highlightBlock(+row.dataset.index);
+      if (row && !row.classList.contains('is-hover')) highlightBlock(+row.dataset.index, true);
     });
     ul.addEventListener('mouseout', (ev) => {
       const row = rowOf(ev);
@@ -1817,7 +2176,7 @@
     });
     ul.addEventListener('focusin', (ev) => {
       const row = rowOf(ev);
-      if (row) highlightBlock(+row.dataset.index);
+      if (row) highlightBlock(+row.dataset.index, true);
     });
     ul.addEventListener('focusout', (ev) => {
       if (rowOf(ev)) highlightBlock(null);
@@ -2026,6 +2385,7 @@
   window.KotoApp = {
     state, data, layers, setState, render, setPoint, getFacilityMask, walk, computeSubjective,
     computeBlocks,
+    blockChart: () => (chartInfo ? { order: chartInfo.order.slice(), labeled: chartInfo.labeled.slice(), yMax: chartInfo.yMax } : null),    // いま描いている図の内容（地図のとき・図の代わりに案内を出しているときは null）
     blockStats: () => { const b = computeBlocks(); return b ? b.stats : null; },    // いまの条件での町丁目ごとの {n, min, median, max}（計算前は null）
     getProjection: () => projection,
     getK: () => transform.k,

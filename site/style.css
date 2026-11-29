@@ -57,6 +57,10 @@
   --nopop-bg: #e9e9e5;       /* 人口 0 の町丁目：灰色の面と斜線 */
   --nopop-line: #a4a49c;
   --current-bg: #e6edf7;           /* 一覧の「いまの地点」の行の地（青 = 選んだ地点の側） */
+  /* 町丁目の比較のチャート：人口 0 の町丁目の点と線（灰色。白に対して 4:1 以上）、カーソルを重ねた列の地、地点の町丁目の青い縦の帯 */
+  --nopop-ink: #7a7a73;
+  --chart-hover: #dde2e7;
+  --here-band: #b9d1ee;
 
   /* 選んだ地点と直線距離の円 */
   --marker: #1d3557;
@@ -272,7 +276,10 @@ kbd {
 }
 .bar-label { flex: 0 0 auto; font-weight: 700; color: var(--ink-2); }
 .bar-hint { color: var(--ink-3); font-size: 16px; }
-.bar-hint .nb { white-space: nowrap; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */
+.bar-hint .nb { white-space: nowrap; }
+/* 町丁目の比較：地図の場所に出すもの（地図｜チャート）の切り替え。徒歩の分数の後ろ。ほかの視点では出さない */
+.bar-display { display: none; align-items: center; gap: 6px 10px; }
+body[data-view="blocks"] .bar-display { display: flex; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */
 
 /* 町丁目の比較：操作の帯は徒歩の分数だけ（地点のボタン・町丁目のドロップダウン・「地図をクリックしても選べます」・年代の注は出さない） */
 body[data-view="blocks"] .bar-points,
@@ -341,6 +348,8 @@ body[data-view="blocks"] .nb-age { display: none; }
   -webkit-user-select: none;
 }
 #map-svg:active { cursor: grabbing; }
+/* チャートのあいだは、地図（周辺の区名・地名も）と地図の拡大・移動のボタン・「地名」ボタンを出さない（地図の状態は保つ） */
+.map.is-chart #map-svg, .map.is-chart .zoom-ctl { visibility: hidden; }
 
 #map-svg path,
 #map-svg circle {
@@ -413,6 +422,55 @@ body[data-view="blocks"] .nb-age { display: none; }
 }
 #layer-highlight { pointer-events: none; }
 
+/* 町丁目の比較のチャート（地図の場所。1 単位 = 画面上 1px）。点の色は地図と同じ 5 段階（.choro-N の --choro）。色はすべて :root の変数 */
+.blocks-chart { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-select: none; }
+.bc-grid { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
+.bc-baseline { stroke: var(--ink-3); stroke-width: 1.5; shape-rendering: crispEdges; }
+.bc-tick { fill: var(--ink-2); font-size: 15px; text-anchor: end; }
+.bc-axis-title { fill: var(--ink-2); font-size: 15px; font-weight: 700; }
+.bc-dir, .bc-nopop-text { fill: var(--ink-2); font-size: 15px; }
+.bc-nopop-text { font-weight: 700; }
+.bc-bracket { fill: none; stroke: var(--nopop-ink); stroke-width: 1.5; }
+.bc-nopop-bg { fill: var(--nopop-bg); fill-opacity: 0.8; }
+.bc-hl { fill: var(--chart-hover); }
+.bc-here { fill: var(--here-band); }
+.bc-hit { fill: transparent; pointer-events: all; cursor: pointer; }
+.bc-range { stroke: var(--green); stroke-width: var(--bc-line-w, 2px); stroke-linecap: butt; stroke-opacity: 0.4; pointer-events: none; }
+.bc-dot { fill: var(--choro); stroke: var(--halo); stroke-width: 1px; pointer-events: none; }
+.bc-dot.choro-0 { stroke: var(--green-edge); stroke-width: var(--bc-sw0, 1.5px); }
+.bc-col.is-nopop .bc-range { stroke: var(--nopop-ink); }
+.bc-dot.is-nopop { fill: var(--nopop-ink); stroke: var(--halo); stroke-width: 1px; }
+.bc-col.is-hover .bc-range { stroke: var(--green-edge); stroke-opacity: 1; }
+.bc-col.is-hover .bc-dot { stroke: var(--ink); stroke-width: 2px; }
+.bc-col.is-nopop.is-hover .bc-range { stroke: var(--ink); stroke-opacity: 1; }
+.bc-name {
+  fill: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  stroke: var(--halo);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.bc-label.is-here .bc-name { fill: var(--marker); }
+.bc-leader { stroke: var(--ink-2); stroke-width: 1; }
+.bc-label.is-here .bc-leader { stroke: var(--marker); }
+.bc-labels, .bc-hover-layer, .bc-axes { pointer-events: none; }
+/* 計算中・大区分なしのとき、図の代わりに出す案内（地図の場所の中央） */
+.chart-msg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 32px);
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 18px;
+  font-weight: 700;
+  text-align: center;
+}
+.chart-msg.is-error { color: var(--error); }
+
 /* 町丁目の比較の凡例（地図の左下。14px 以上） */
 .blocks-legend {
   position: absolute;
@@ -444,6 +502,23 @@ body[data-view="blocks"] .nb-age { display: none; }
   background: repeating-linear-gradient(45deg, var(--nopop-bg) 0 3px, var(--nopop-line) 3px 4.5px);
 }
 .bl-text { white-space: nowrap; }
+/* 図に重ねず、地図・チャートの下（出典の上）に横に並べる置き方：幅 800px 未満の地図と、チャート */
+.blocks-legend.is-below {
+  position: static;
+  margin: 0;
+  padding: 6px 14px 8px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg);
+}
+.blocks-legend.is-below .bl-title { margin: 0 0 2px; }
+.blocks-legend.is-below .bl-items { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+@media (min-width: 800px) {
+  /* 幅があるときは、見出しと同じ行に並べる（図の高さを残すため） */
+  .blocks-legend.is-below { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 5px 14px; }
+  .blocks-legend.is-below .bl-title { margin: 0; }
+}
 
 .facility {
   fill: var(--green);
