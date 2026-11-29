@@ -16,9 +16,10 @@
   <div class="switch" role="group" aria-label="視点の切り替え">
     <button type="button" id="btn-overview" data-view="overview" aria-pressed="true">俯瞰視点<kbd aria-hidden="true">1</kbd></button>
     <button type="button" id="btn-subjective" data-view="subjective" aria-pressed="false">主観視点<kbd aria-hidden="true">2</kbd></button>
-    <button type="button" id="btn-blocks" data-view="blocks" aria-pressed="false">町丁目の比較<kbd aria-hidden="true">3</kbd></button>
   </div>
   <p id="question" class="question" aria-live="polite"><span class="who" id="question-who"></span><span id="question-text"></span><span class="gloss" id="question-gloss" hidden></span></p>
+  <!-- 町丁目の比較への入口：切り替え（俯瞰・主観の2択）とは別の、補足の画面への入口。上段の右端に小さく置く。もう一度押すと入る前の視点に戻る -->
+  <button type="button" id="btn-blocks" class="aux-view" data-view="blocks" aria-pressed="false">町丁目の比較<kbd aria-hidden="true">3</kbd></button>
 </header>
 
 <main class="stage">
