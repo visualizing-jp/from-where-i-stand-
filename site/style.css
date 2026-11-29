@@ -169,6 +169,35 @@ a { color: var(--green-text); }
 .switch button:focus-visible { outline-offset: -4px; outline-color: var(--focus); }
 .switch button[aria-pressed="true"]:focus-visible { outline-color: var(--on-ink); }
 
+/* 町丁目の比較への入口：切り替え（俯瞰・主観の2択）とは別の、補足の画面への入口。上段の右端に、切り替えより一段小さく、枠線だけで置く。
+ * 表示中（aria-pressed="true"）は、地を薄く塗って太い縁にする（切り替えの濃い塗りとは別の見え方）。もう一度押すと入る前の視点に戻る */
+.aux-view {
+  appearance: none;
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 2px 12px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+.aux-view:hover { background: var(--hover-bg); }
+.aux-view[aria-pressed="true"] {
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--chip-bg);
+  border: 2px solid var(--ink);
+  padding: 1px 11px;              /* 縁が 2px になるぶん、大きさは変えない */
+}
+.aux-view kbd { font-size: 14px; min-width: 20px; line-height: 18px; }
+
 kbd {
   font-family: inherit;
   font-size: 14px;
@@ -975,10 +1004,9 @@ body[data-view="blocks"] .lead {
   body:is([data-view="subjective"], [data-view="blocks"]) .filter-list { gap: 4px 6px; }
 }
 
-/* 切り替えのボタンが3つになったぶん、幅 1600px 未満では詰めて、上段（タイトル・切り替え・問い）が1行に収まる幅を保つ */
+/* 幅 1600px 未満では、上段（タイトル・切り替え・問い・右端のボタン）の間隔だけ詰めて、俯瞰視点と町丁目の比較の問いが1行に収まる幅（1280px）を保つ */
 @media (min-width: 800px) and (max-width: 1599px) {
   .top { gap: 8px 20px; }
-  .switch button { padding: 6px 12px 6px 14px; gap: 6px; }
 }
 
 /* ---------- 狭い画面（幅 800px 未満）：縦に積む ----------
@@ -990,10 +1018,11 @@ body[data-view="blocks"] .lead {
 
   .top { padding: 8px 14px; gap: 6px 12px; }
   .top h1 { font-size: 20px; flex: 1 1 100%; }
-  .switch { flex: 1 1 auto; }
+  .switch { flex: 1 1 100%; }
   .switch button { flex: 1 1 auto; justify-content: center; padding: 4px 10px; font-size: 16px; white-space: nowrap; }
   kbd { display: none; }
-  .question { flex: 1 1 100%; font-size: 16px; gap: 8px; }
+  .aux-view { order: 1; min-height: 36px; white-space: nowrap; }      /* 切り替えの次の行（問いの行の前）、右寄せ */
+  .question { order: 2; flex: 1 1 100%; font-size: 16px; gap: 8px; }
 
   .stage { display: block; }
   .map-col { display: block; }

@@ -28,6 +28,9 @@ KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countRea
   - 1600×900 で、9地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= 81 通りで、パネルがスクロールせず、届く施設が 2 件以上なら一覧の枠の中に 2 件以上が全体で見える。
   - 届く施設の一覧は幅 800px 以上で1件1行（「…」で省略、カーソルを重ねると全体）。390px 幅では折り返して全体が読める。
   - 操作の帯の「80 m を1分として計算（年代によらず同じ）」が、帯からはみ出さない。
+  - 上段（check_top。「画面の構成」の1と「町丁目の比較」の「切り替えと状態」）：視点の切り替えは「俯瞰視点」「主観視点」の2択で、「町丁目の比較」（#btn-blocks）はその外、
+    上段の右端に小さく置く（切り替えより一段小さく、枠線だけ、文字 16px）。幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。
+    上段は1行（390px は崩れのない折り返し）。表示中の視点のボタンだけ aria-pressed="true"。キー 1・2・3。右端のボタンと 3 キーはもう一度押すと入る前の視点（俯瞰・主観）に戻る。
 スクリーンショットは notes/shots6/ に保存する。
 """
 import json
@@ -1967,6 +1970,125 @@ def run_md(p):
     b.close()
 
 
+
+# ---------------------------------------------------------------- 上段：切り替えは2択、「町丁目の比較」への入口は右端の小さなボタン
+
+TOP_JS = """() => {
+  const q = (s) => document.querySelector(s), qa = (s) => [...document.querySelectorAll(s)];
+  const R = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+  const top = q('.top'), sw = q('.switch'), aux = q('#btn-blocks'), qs = q('#question'), h1 = q('.top h1');
+  const swb = qa('.switch button'), cs = (e) => getComputedStyle(e);
+  const first = (b) => (b.childNodes[0] ? b.childNodes[0].textContent.trim() : '');
+  return {
+    view: KotoApp.state.view, bodyView: document.body.dataset.view,
+    swIds: swb.map((b) => b.id), swTexts: swb.map(first), topBtnIds: qa('.top button').map((b) => b.id),
+    auxInSwitch: !!aux.closest('.switch'), auxParentTop: aux.parentElement === top, auxClass: aux.className, auxDataView: aux.dataset.view, auxText: first(aux),
+    auxKbd: aux.querySelector('kbd') ? aux.querySelector('kbd').textContent.trim() : null,
+    pressed: [q('#btn-overview').getAttribute('aria-pressed'), q('#btn-subjective').getAttribute('aria-pressed'), aux.getAttribute('aria-pressed')],
+    top: R(top), sw: R(sw), aux: R(aux), q: R(qs), h1: R(h1), swBtn: R(swb[0]), padR: parseFloat(cs(top).paddingRight),
+    auxFs: parseFloat(cs(aux).fontSize), swFs: parseFloat(cs(swb[0]).fontSize), auxBorderW: parseFloat(cs(aux).borderTopWidth), swBorderW: parseFloat(cs(sw).borderTopWidth),
+    auxBg: cs(aux).backgroundColor, auxRadius: cs(aux).borderTopLeftRadius, swRadius: cs(sw).borderTopLeftRadius,
+    qLineH: parseFloat(cs(q('#question-text')).lineHeight), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5),
+    point: KotoApp.state.point
+  };
+}"""
+
+
+def top_layout(page, tag, label, w, view):
+    e = page.evaluate(TOP_JS)
+    wide = w >= 800
+    t, sw, aux, qr, h1 = e["top"], e["sw"], e["aux"], e["q"], e["h1"]
+    cy = lambda r: (r["t"] + r["b"]) / 2
+    ok(f"{tag} {label}：切り替えは2択（{e['swTexts']}）で、「町丁目の比較」はその外（上段のボタンは {e['topBtnIds']}）、文言「町丁目の比較」、キー 3、class=aux-view",
+       e["swIds"] == ["btn-overview", "btn-subjective"] and e["swTexts"] == ["俯瞰視点", "主観視点"] and not e["auxInSwitch"] and e["auxParentTop"]
+       and e["topBtnIds"] == ["btn-overview", "btn-subjective", "btn-blocks"] and e["auxText"] == "町丁目の比較" and e["auxKbd"] == "3" and e["auxDataView"] == "blocks" and "aux-view" in e["auxClass"].split(), e)
+    want = ["true" if v == view else "false" for v in ("overview", "subjective", "blocks")]
+    ok(f"{tag} {label}：aria-pressed は表示中の視点だけ true（俯瞰・主観・町丁目の比較の順に {e['pressed']}）", e["pressed"] == want and e["view"] == view and e["bodyView"] == view, e)
+    right_edge = t["r"] - e["padR"]
+    if wide:
+        # 幅 1280px 以上：タイトル・切り替え・問い・右端のボタンが1行。800〜1279px は問いが次の行に折り返す（右端のボタンは問いの行の右端）
+        if w >= 1280:
+            ok(f"{tag} {label}：右端のボタンは上段の右端（右 {aux['r']:.0f} / {right_edge:.0f}）で、切り替えと同じ行、問いの右、切り替えと離れている（間 {aux['l'] - sw['r']:.0f}px）",
+               abs(aux["r"] - right_edge) <= 1 and abs(cy(aux) - cy(sw)) <= 2 and aux["l"] >= qr["r"] - 0.5 and aux["l"] - sw["r"] >= 40, e)
+            one = view != "subjective" or w >= 1600
+            ok(f"{tag} {label}：上段は1行（タイトル・切り替え・右端のボタンが同じ行。問いの高さ {qr['h']:.0f}px" + ("）" if one else "。主観視点は言いかえの添え書きが入るので、1280px では問いだけ問いの行の中で2行）"),
+               abs(cy(h1) - cy(sw)) <= 2 and h1["h"] < 40 and ((qr["h"] <= 1.6 * e["qLineH"] and t["h"] <= 76) if one else (qr["h"] <= 2.2 * e["qLineH"] and t["h"] <= 90)), e)
+        else:
+            ok(f"{tag} {label}：幅 {w}px：問いが次の行に折り返す幅。右端のボタンは上段の右端（{aux['r']:.0f} / {right_edge:.0f}）で、問いの右、切り替えと重ならない。タイトルと切り替えは同じ行",
+               abs(aux["r"] - right_edge) <= 1 and aux["l"] >= qr["r"] - 0.5 and (aux["t"] >= sw["b"] - 0.5 or aux["l"] - sw["r"] >= 40) and abs(cy(h1) - cy(sw)) <= 2, e)
+    else:
+        ok(f"{tag} {label}：幅 {w}px：右端のボタンは切り替えの次の行（{sw['b']:.0f} <= {aux['t']:.0f}）、問いの行の前（{aux['b']:.0f} <= {qr['t']:.0f}）、右寄せ",
+           aux["t"] >= sw["b"] - 0.5 and aux["b"] <= qr["t"] + 0.5 and abs(aux["r"] - right_edge) <= 1, e)
+        ok(f"{tag} {label}：幅 {w}px：上段は崩れずに折り返す（タイトルは1行、横にはみ出さない）", h1["h"] < 40 and h1["b"] <= sw["t"] + 0.5 and e["overflowX"] <= 0 and e["inView"], e)
+    ok(f"{tag} {label}：右端のボタンは切り替えより一段小さい（文字 {e['auxFs']:.0f}px、高さ {aux['h']:.0f}px < {e['swBtn']['h']:.0f}px）"
+       + (f"で、切り替えの文字 {e['swFs']:.0f}px より小さい" if wide else ""),
+       e["auxFs"] == 16 and (e["auxFs"] < e["swFs"] if wide else e["auxFs"] <= e["swFs"]) and aux["h"] < e["swBtn"]["h"], e)
+    if view != "blocks":
+        ok(f"{tag} {label}：右端のボタンは枠線だけ（地は透明 {e['auxBg']}、枠 {e['auxBorderW']:.0f}px < 切り替えの枠 {e['swBorderW']:.0f}px、角の丸みが切り替えと違う）",
+           e["auxBg"] in ("rgba(0, 0, 0, 0)", "transparent") and e["auxBorderW"] == 1 and e["auxBorderW"] < e["swBorderW"] and e["auxRadius"] != e["swRadius"], e)
+
+
+def check_top(p):
+    """上段：2択、右端のボタンの位置と見た目、aria-pressed、1・2・3 キー、もう一度押すと入る前の視点に戻る。画面 1600×900・1280×720・390×844、幅 799px・800px の境"""
+    for w, h, tag in ((1600, 900, "top-pc"), (1280, 720, "top-md"), (390, 844, "top-sp"), (799, 900, "top-799"), (800, 900, "top-800")):
+        b, page, reqs = open_page(p, w, h, tag)
+
+        def st():
+            return page.evaluate("[KotoApp.state.view, document.body.dataset.view, ['btn-overview', 'btn-subjective', 'btn-blocks'].map((i) => document.getElementById(i).getAttribute('aria-pressed')).join(',')]")
+
+        def settle(ms=700):
+            page.wait_for_timeout(ms)
+
+        def is_view(label, view):
+            got = st()
+            want = {"overview": "true,false,false", "subjective": "false,true,false", "blocks": "false,false,true"}[view]
+            ok(f"{tag} {label}：{view}（aria-pressed は俯瞰・主観・町丁目の比較の順に {got[2]}）", got[0] == view and got[1] == view and got[2] == want, got)
+
+        top_layout(page, tag, "俯瞰視点の上段", w, "overview")
+        page.screenshot(path=SHOTS + f"{tag}-overview.png", clip={"x": 0, "y": 0, "width": w, "height": page.evaluate("Math.ceil(document.querySelector('.top').getBoundingClientRect().bottom) + 8")})
+        # 右端のボタンを押す → もう一度押す（俯瞰から入った）
+        page.click("#btn-blocks"); settle(900)
+        is_view("俯瞰から右端のボタン", "blocks")
+        top_layout(page, tag, "町丁目の比較の上段", w, "blocks")
+        page.click("#btn-blocks"); settle(900)
+        is_view("もう一度押す（俯瞰から入った）", "overview")
+        # 主観視点（東雲一丁目）から
+        page.keyboard.press("2"); settle()
+        page.click("#subj-presets button:has-text('東雲一丁目')"); settle(1100)
+        is_view("主観視点（東雲一丁目）", "subjective")
+        pt0 = page.evaluate("KotoApp.state.point")
+        top_layout(page, tag, "主観視点の上段", w, "subjective")
+        page.screenshot(path=SHOTS + f"{tag}-subjective.png", clip={"x": 0, "y": 0, "width": w, "height": page.evaluate("Math.ceil(document.querySelector('.top').getBoundingClientRect().bottom) + 8")})
+        page.click("#btn-blocks"); settle(900)
+        is_view("主観から右端のボタン", "blocks")
+        page.click("#btn-blocks"); settle(900)
+        is_view("もう一度押す（主観から入った）", "subjective")
+        ok(f"{tag} 主観視点に戻っても地点は東雲一丁目のまま", page.evaluate("KotoApp.state.point") == pt0 and pt0["preset"] == "東雲一丁目", pt0)
+        # キー
+        page.keyboard.press("1"); settle()
+        is_view("キー 1", "overview")
+        page.keyboard.press("3"); settle(900)
+        is_view("キー 3（俯瞰から）", "blocks")
+        page.keyboard.press("3"); settle(900)
+        is_view("キー 3 をもう一度（俯瞰から入った）", "overview")
+        page.keyboard.press("2"); settle()
+        is_view("キー 2", "subjective")
+        page.keyboard.press("3"); settle(900)
+        is_view("キー 3（主観から）", "blocks")
+        page.keyboard.press("3"); settle(900)
+        is_view("キー 3 をもう一度（主観から入った）", "subjective")
+        # 町丁目の比較から切り替えのどちらかを押すと、その視点へ
+        page.keyboard.press("3"); settle(900)
+        page.click("#btn-overview"); settle()
+        is_view("町丁目の比較で切り替えの「俯瞰視点」", "overview")
+        page.keyboard.press("3"); settle(900)
+        page.click("#btn-subjective"); settle()
+        is_view("町丁目の比較で切り替えの「主観視点」", "subjective")
+        ok(f"{tag} 外部サーバーへの通信なし", all(u.startswith(BASE) for u in reqs), [u for u in reqs if not u.startswith(BASE)])
+        b.close()
+
+
 def data_checks():
     """上の N_FAC などが、配信している facilities.json の中身と一致していること（期待値を直し忘れていないか）。"""
     with open(ROOT + "site/data/facilities.json", encoding="utf-8") as fp:
@@ -1980,6 +2102,7 @@ with sync_playwright() as p:
     static_checks()
     check_computing(p)
     check_motion(p)
+    check_top(p)
     run(p, 1600, 900, "pc", True)
     run_md(p)
     run(p, 390, 844, "sp", True)

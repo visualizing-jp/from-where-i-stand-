@@ -1,4 +1,4 @@
-"""画面仕様 v0.2 のうち「町丁目の比較（3つ目の視点）」（notes/ui-spec.md の同名の節）の確認。site/ を http://127.0.0.1:8765/ で配信している前提。
+"""画面仕様 v0.2 のうち「町丁目の比較」（notes/ui-spec.md の同名の節。切り替えは俯瞰・主観の2択で、町丁目の比較への入口は上段の右端の小さなボタン）の確認。site/ を http://127.0.0.1:8765/ で配信している前提。
 
   cd site && python3 -I -m http.server 8765
   python3 -I scripts/check_blocks.py
@@ -17,12 +17,16 @@ Python 側で、町丁目ごとの n・最小・中央値・最大、順位（�
   - 凡例の置き場所：幅 800px 以上は地図の左下に重ねる。幅 800px 未満（799px で確認）は、地図に重ねず、地図の下（出典の上）に横に並べる。画面の幅を変えたときも入れ替わる
   - 地図の町丁目にカーソルを重ねても、一覧はスクロールしない（行の強調だけ）
   - 大区分が1つもないとき：見出しは案内の文、地図の町丁目はすべて灰色、凡例は出さない
+  - 入口と切り替え（check_entry）：切り替え（.switch）は「俯瞰視点」「主観視点」の2択で、「町丁目の比較」（#btn-blocks）はその外、上段の右端。
+    切り替えより一段小さく（16px、高さが低い）、枠線だけ（1px、地は透明）で、切り替えとは別のものに見える。表示中は aria-pressed="true"（切り替えの2つは false）。
+    押すと入り、もう一度押す（3 キーも同じ）と入る前の視点（俯瞰・主観）に戻る。切り替えのどちらかを押すと、その視点へ移る。
+    幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。上段は1行（390px は崩れのない折り返し）。
   - 行を Enter で選んで主観視点へ移ったとき、フォーカスは「主観視点」ボタン。行の aria-label
   - 一覧の上の注記：1280×720（1600×900 でも）で3行以内、一覧が6行以上見える
   - 絞り込みの件数（区全体）、読み方の添え書き、並びのボタン
   - KotoApp.blockStats() の返す配列が、Python 側の計算と一致すること（実装の返す値を、独立の計算と突き合わせる）
 条件：分数 5・10・15 × 絞り込み（全大区分／「子育て」だけ／大区分なし）× 並び（多い順・少ない順）、画面 1600×900・1280×720・390×844。
-そのほか：キーボード（1 2 3、行の Enter）、行・地図の町丁目のクリックで主観視点へ移ること、ホバーの強調とツールチップ、
+そのほか：キーボード（1 2 3、3 は町丁目の比較の中でもう一度押すと戻る。行の Enter）、行・地図の町丁目のクリックで主観視点へ移ること、ホバーの強調とツールチップ、
 主観視点で東雲一丁目を選んでから入ると「いまの地点」の行が見える位置にあること、文字の大きさ、コンソールにエラーが出ないこと、
 俯瞰視点・主観視点へ戻ったときに操作の帯と凡例が残らないこと、計算中の表示。
 スクリーンショットは notes/shots7/check-*.png に保存する。
@@ -264,6 +268,8 @@ READB = """() => {
   };
   const sw = {};
   qa('.switch button').forEach((b) => { sw[b.dataset.view] = { pressed: b.getAttribute('aria-pressed'), text: norm(b.textContent), kbd: b.querySelector('kbd') ? norm(b.querySelector('kbd').textContent) : null, id: b.id }; });
+  const auxB = q('#btn-blocks');
+  const aux = auxB ? { id: auxB.id, dataView: auxB.dataset.view, pressed: auxB.getAttribute('aria-pressed'), text: norm(auxB.textContent), kbd: auxB.querySelector('kbd') ? norm(auxB.querySelector('kbd').textContent) : null, inSwitch: !!auxB.closest('.switch') } : null;
   const list = q('#blocks-list');
   const rows = qa('#blocks-list button.block-row').filter(vis).map((b) => ({
     key: b.dataset.key, text: norm(b.textContent), fs: minFs(b), aria: b.getAttribute('aria-label'),
@@ -301,7 +307,7 @@ READB = """() => {
   const listMsg = vis(msgEl) ? norm(msgEl.textContent) : null;
   return {
     view: KotoApp.state.view, blockSort: KotoApp.state.blockSort, minutes: KotoApp.state.minutes, point: KotoApp.state.point,
-    bodyView: document.body.dataset.view, sw,
+    bodyView: document.body.dataset.view, sw, aux,
     whoText: norm(q('#question-who').textContent), qText: norm(q('#question-text').textContent), whoFs: parseFloat(getComputedStyle(q('#question-who')).fontSize), qFs: parseFloat(getComputedStyle(q('#question-text')).fontSize),
     lead: vis(q('#headline-lead')) ? norm(q('#headline-lead').textContent) : null, leadFs: parseFloat(getComputedStyle(q('#headline-lead')).fontSize),
     num: vis(q('#headline-num')) ? norm(q('#headline-num').textContent) : null,
@@ -829,9 +835,11 @@ def check_structure(c, label):
     tag = c.tag
     s = c.read()
     sw = s["sw"]
-    ok(f"{tag} {label}：切り替えの3つ目のボタン「{BTN_LABEL}」（id=btn-blocks、data-view=blocks、キーは 3）が押された状態、body の data-view も blocks",
-       "blocks" in sw and sw["blocks"]["id"] == "btn-blocks" and sw["blocks"]["text"].startswith(BTN_LABEL) and sw["blocks"]["kbd"] == "3" and sw["blocks"]["pressed"] == "true"
-       and sw["overview"]["pressed"] == "false" and sw["subjective"]["pressed"] == "false" and s["view"] == "blocks" and s["bodyView"] == "blocks" and list(sw.keys()) == ["overview", "subjective", "blocks"], (sw, s["view"], s["bodyView"]))
+    aux = s["aux"]
+    ok(f"{tag} {label}：切り替え（.switch）は「俯瞰視点」「主観視点」の2択で、どちらも押されていない（aria-pressed=false）。「{BTN_LABEL}」（id=btn-blocks、data-view=blocks、キーは 3）はその外にあり、押された状態（aria-pressed=true）、body の data-view も blocks",
+       list(sw.keys()) == ["overview", "subjective"] and all(v["pressed"] == "false" for v in sw.values()) and "blocks" not in sw
+       and aux is not None and aux["id"] == "btn-blocks" and aux["dataView"] == "blocks" and aux["text"].startswith(BTN_LABEL) and aux["kbd"] == "3" and aux["pressed"] == "true" and not aux["inSwitch"]
+       and s["view"] == "blocks" and s["bodyView"] == "blocks", (sw, aux, s["view"], s["bodyView"]))
     ok(f"{tag} {label}：問いの行は、札「{Q_WHO}」と文「{Q_TEXT}」（札 16px 以上、文 16px 以上）", s["whoText"] == Q_WHO and s["qText"] == Q_TEXT and s["whoFs"] >= 16 and s["qFs"] >= 16, (s["whoText"], s["qText"], s["whoFs"], s["qFs"]))
     mins = s["minuteBtns"]
     ok(f"{tag} {label}：操作の帯（#subj-bar）は徒歩の分数（5分・10分・15分）だけ。地点のボタン・町丁目のドロップダウン・「地図をクリックしても選べます」は出さない",
@@ -932,7 +940,7 @@ def run(p, w, h, tag):
 
 
 def check_tab(c):
-    """キーボード：切り替えボタン（町丁目の比較を含む）、並びのボタン、一覧の行が Tab で移動でき、フォーカスが見える"""
+    """キーボード：切り替えのボタン、右端の「町丁目の比較」、並びのボタン、一覧の行が Tab で移動でき、フォーカスが見える"""
     page, tag = c.page, c.tag
     page.evaluate("document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0)")
     seen = {}
@@ -945,13 +953,21 @@ def check_tab(c):
         if info and info["id"] in ("blocks-sort-asc",):
             break
     need = ["btn-overview", "btn-subjective", "btn-blocks", "blocks-sort-desc", "blocks-sort-asc"]
-    ok(f"{tag} Tab で、切り替えボタン（町丁目の比較を含む）と並びのボタンに移動でき、フォーカスが見える（outline か影）", all(n in seen and seen[n]["fv"] and (seen[n]["outline"] or seen[n]["shadow"]) for n in need), {n: seen.get(n) for n in need})
+    order = [n for n in seen if n in need]
+    ok(f"{tag} Tab で、切り替えの2つ、右端の「町丁目の比較」、並びのボタンの順に移動でき、フォーカスが見える（outline か影。順は {order}）", order == need and all(n in seen and seen[n]["fv"] and (seen[n]["outline"] or seen[n]["shadow"]) for n in need), {n: seen.get(n) for n in need})
     page.keyboard.press("Tab")
     row = page.evaluate("""() => { const e = document.activeElement; if (!e || !e.classList.contains('block-row')) return null; const cs = getComputedStyle(e);
       return { key: e.dataset.key, outline: cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0, shadow: cs.boxShadow !== 'none', fv: e.matches(':focus-visible') }; }""")
     ok(f"{tag} Tab で並びのボタンの次は一覧の行に移り、フォーカスが見える", row is not None and row["fv"] and (row["outline"] or row["shadow"]), row)
     page.evaluate("document.activeElement && document.activeElement.blur()")
     c.settle(150)
+
+
+def to_blocks(c):
+    """町丁目の比較に入る。すでに町丁目の比較にいるときは何もしない（3 キーはもう一度押すと戻るので、押し直さない）"""
+    if c.page.evaluate("KotoApp.state.view") != "blocks":
+        c.page.keyboard.press("3")
+        c.settle(900)
 
 
 def hover_point_row(c, key):
@@ -1097,7 +1113,7 @@ def check_click_to_subjective(c, mobile):
     ok(f"{tag} 行を Enter で選んで主観視点へ移ったとき、フォーカスは切り替えの「主観視点」ボタン（id=btn-subjective。実際は {s['activeId']}）にある", s["activeId"] == "btn-subjective", s["activeId"])
     page.keyboard.press("Tab")
     nxt = page.evaluate("document.activeElement && document.activeElement.id")
-    ok(f"{tag} そこから Tab を押すと、次は「町丁目の比較」ボタン（切り替えの順）に進む（実際は {nxt}）", nxt == "btn-blocks", nxt)
+    ok(f"{tag} そこから Tab を押すと、次は右端の「町丁目の比較」ボタン（切り替えの次）に進む（実際は {nxt}）", nxt == "btn-blocks", nxt)
     page.evaluate("document.activeElement && document.activeElement.blur()")
     page.keyboard.press("3")
     c.settle(900)
@@ -1146,8 +1162,7 @@ def check_current_row(c, mobile, cam_over):
     for sort in ("desc", "asc"):
         # 入り直すたびに、いまの地点の行が見える位置へスクロールする
         if sort == "asc":
-            page.keyboard.press("3")
-            c.settle(900)
+            to_blocks(c)
             c.set_sort("asc")
             page.keyboard.press("2")
             c.settle(800)
@@ -1199,14 +1214,13 @@ def check_return(c, head_over, cam_over):
     page, tag = c.page, c.tag
     mobile = c.page.viewport_size["width"] < 800
     # 町丁目の比較 → 俯瞰（1）→ 町丁目の比較 → 主観（2）→ 俯瞰（1）
-    page.keyboard.press("3")
-    c.settle(900)
+    to_blocks(c)
     page.keyboard.press("1")
     c.settle(900)
     s = c.read()
     ok(f"{tag} 町丁目の比較 → 俯瞰（1）：操作の帯・凡例・町丁目の一覧が残らない", s["view"] == "overview" and s["bodyView"] == "overview" and not s["barVisible"] and not s["legendVisible"] and not s["listVisible"] and not s["waitVisible"], (s["view"], s["barVisible"], s["legendVisible"], s["listVisible"]))
     ok(f"{tag} 俯瞰に戻る：施設の点が描かれ、絞り込みは横棒つき（{s['facDrawn']} 点、横棒 {s['tracks']}）、地図の塗りは町丁目の比較の色ではない", s["facDrawn"] > 0 and s["tracks"] > 0 and len({f["fill"] for f in s["fills"]}) == 1, (s["facDrawn"], s["tracks"], len({f["fill"] for f in s["fills"]})))
-    ok(f"{tag} 俯瞰に戻る：問いは俯瞰の問い、見出しの数字の位置・大きさは最初と同じ", s["sw"]["overview"]["pressed"] == "true" and s["sw"]["blocks"]["pressed"] == "false" and abs(page.evaluate("document.getElementById('headline-num').getBoundingClientRect().top - document.getElementById('panel').getBoundingClientRect().top") - head_over["top"]) < 0.5, s["whoText"])
+    ok(f"{tag} 俯瞰に戻る：問いは俯瞰の問い、見出しの数字の位置・大きさは最初と同じ", s["sw"]["overview"]["pressed"] == "true" and s["aux"]["pressed"] == "false" and s["sw"]["subjective"]["pressed"] == "false" and abs(page.evaluate("document.getElementById('headline-num').getBoundingClientRect().top - document.getElementById('panel').getBoundingClientRect().top") - head_over["top"]) < 0.5, s["whoText"])
     c.shot("return-overview")
     page.keyboard.press("2")
     c.settle(1000)
@@ -1223,11 +1237,11 @@ def check_return(c, head_over, cam_over):
     c.settle(900)
     s = c.read()
     ok(f"{tag} 町丁目の比較 → 主観 → 俯瞰：帯・凡例が残らない、俯瞰に戻る", s["view"] == "overview" and not s["barVisible"] and not s["legendVisible"] and not s["listVisible"], (s["view"], s["barVisible"], s["legendVisible"]))
-    # 町丁目の比較ボタンのクリックでも入れる
+    # 右端の「町丁目の比較」ボタンのクリックでも入れる
     page.click("#btn-blocks")
     c.settle(900)
     s = c.read()
-    ok(f"{tag} 「{BTN_LABEL}」ボタンのクリックでも入れる（凡例と帯が出る）", s["view"] == "blocks" and s["legendVisible"] and s["barVisible"] and s["listVisible"], (s["view"], s["legendVisible"], s["barVisible"]))
+    ok(f"{tag} 右端の「{BTN_LABEL}」ボタンのクリックでも入れる（凡例と帯が出る）", s["view"] == "blocks" and s["legendVisible"] and s["barVisible"] and s["listVisible"], (s["view"], s["legendVisible"], s["barVisible"]))
     page.click("#btn-overview")
     c.settle(700)
     s = c.read()
@@ -1242,8 +1256,10 @@ def check_legend_breakpoint(p):
     for w, h, narrow in ((799, 900, True), (800, 900, False)):
         b, page, reqs = open_page(p, w, h, f"{tag}{w}")
         c = Ctx(page, f"{tag}{w}")
+        entry_layout(page, f"{tag}{w}", f"幅 {w}px・俯瞰視点の上段", w, "overview")
         page.keyboard.press("3")
         c.settle(900)
+        entry_layout(page, f"{tag}{w}", f"幅 {w}px・町丁目の比較の上段", w, "blocks")
         page.evaluate("window.scrollTo(0, 0)")
         c.settle(150)
         s = c.read()
@@ -1379,6 +1395,204 @@ def check_computing(p):
     b.close()
 
 
+
+# ---------------------------------------------------------------- 入口と切り替え（上段）
+# notes/ui-spec.md「町丁目の比較」の「切り替えと状態」：切り替えは「俯瞰視点」「主観視点」の2択。「町丁目の比較」への入口は、切り替えとは離して、
+# 上段の右端に小さく置く（<button id="btn-blocks" data-view="blocks" class="aux-view">、キーボードは 3、aria-pressed）。切り替えのボタンより一段小さく控えめ
+# （枠線だけ、文字 16px）。押すと入り、もう一度押すと入る前の視点（俯瞰・主観）に戻る。町丁目の比較を表示しているあいだ、切り替えの2つは aria-pressed="false"、
+# 右端のボタンが選ばれた状態。切り替えのどちらかを押すと、その視点に移る。幅 800px 未満では、右端のボタンを切り替えの次の行（問いの行の前）に置く。
+
+ENTRY_JS = """() => {
+  const q = (s) => document.querySelector(s), qa = (s) => [...document.querySelectorAll(s)];
+  const R = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+  const top = q('.top'), sw = q('.switch'), aux = q('#btn-blocks'), qs = q('#question'), h1 = q('.top h1');
+  const swb = qa('.switch button');
+  const ac = getComputedStyle(aux), sc = getComputedStyle(sw), sbc = getComputedStyle(swb[0]);
+  const first = (b) => (b.childNodes[0] ? b.childNodes[0].textContent.trim() : '');
+  const cs = (e) => getComputedStyle(e);
+  return {
+    view: KotoApp.state.view, bodyView: document.body.dataset.view,
+    swIds: swb.map((b) => b.id), swTexts: swb.map(first), swViews: swb.map((b) => b.dataset.view),
+    topBtnIds: qa('.top button').map((b) => b.id), auxInSwitch: !!aux.closest('.switch'), auxParentTop: aux.parentElement === top,
+    auxClass: aux.className, auxDataView: aux.dataset.view, auxText: first(aux), auxKbd: aux.querySelector('kbd') ? aux.querySelector('kbd').textContent.trim() : null,
+    pressed: { overview: q('#btn-overview').getAttribute('aria-pressed'), subjective: q('#btn-subjective').getAttribute('aria-pressed'), blocks: aux.getAttribute('aria-pressed') },
+    top: R(top), sw: R(sw), aux: R(aux), q: R(qs), h1: R(h1), swBtn: R(swb[0]), padR: parseFloat(cs(top).paddingRight), vw: document.documentElement.clientWidth,
+    auxFs: parseFloat(ac.fontSize), swFs: parseFloat(sbc.fontSize), auxBorderW: parseFloat(ac.borderTopWidth), swBorderW: parseFloat(sc.borderTopWidth),
+    auxBg: ac.backgroundColor, auxRadius: ac.borderTopLeftRadius, swRadius: sc.borderTopLeftRadius, auxWeight: ac.fontWeight, auxColor: ac.color, auxBorderColor: ac.borderTopColor,
+    qLineH: parseFloat(cs(q('#question-text')).lineHeight), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5)
+  };
+}"""
+
+INK_BG = "rgb(31, 41, 51)"          # 切り替えの「選ばれた」濃い地（--ink）
+
+
+def entry_layout(page, tag, label, w, view):
+    """上段の確認（view = 表示中の視点）：2択、右端のボタンの位置・見た目、aria-pressed、1行"""
+    e = page.evaluate(ENTRY_JS)
+    wide = w >= 800
+    t, sw, aux, qr, h1 = e["top"], e["sw"], e["aux"], e["q"], e["h1"]
+    ok(f"{tag} {label}：切り替えは2択（{e['swTexts']}。id {e['swIds']}、data-view {e['swViews']}）で、「{BTN_LABEL}」はその外（上段の直下の子。上段のボタンは {e['topBtnIds']}）",
+       e["swIds"] == ["btn-overview", "btn-subjective"] and e["swTexts"] == ["俯瞰視点", "主観視点"] and e["swViews"] == ["overview", "subjective"]
+       and not e["auxInSwitch"] and e["auxParentTop"] and e["topBtnIds"] == ["btn-overview", "btn-subjective", "btn-blocks"], e)
+    ok(f"{tag} {label}：右端のボタンは <button id=\"btn-blocks\" data-view=\"blocks\" class=\"aux-view\">、文言「{BTN_LABEL}」、キーは 3（kbd）",
+       "aux-view" in e["auxClass"].split() and e["auxDataView"] == "blocks" and e["auxText"] == BTN_LABEL and e["auxKbd"] == "3", (e["auxClass"], e["auxDataView"], e["auxText"], e["auxKbd"]))
+    want = {"overview": "false", "subjective": "false", "blocks": "false"}
+    want[view] = "true"
+    ok(f"{tag} {label}：aria-pressed は表示中の視点（{view}）だけ true（俯瞰 {e['pressed']['overview']}、主観 {e['pressed']['subjective']}、町丁目の比較 {e['pressed']['blocks']}）。state.view = {e['view']}、body の data-view = {e['bodyView']}",
+       e["pressed"] == want and e["view"] == view and e["bodyView"] == view, (e["pressed"], e["view"], e["bodyView"]))
+    # 位置
+    right_edge = t["r"] - e["padR"]
+    if wide:
+        cy = lambda r: (r["t"] + r["b"]) / 2
+        # 幅 1280px 以上：タイトル・切り替え・問い・右端のボタンが1行に並ぶ。800〜1279px は問いが次の行に折り返す（問いの行の右端に置く）
+        if w >= 1280:
+            ok(f"{tag} {label}：右端のボタンは上段の右端（右 {aux['r']:.0f}、上段の内側の右端 {right_edge:.0f}）で、切り替えと同じ行（中心の高さの差 {abs(cy(aux) - cy(sw)):.1f}）、問いの右（問いの右端 {qr['r']:.0f} <= 左 {aux['l']:.0f}）、切り替えとは離れている（間 {aux['l'] - sw['r']:.0f}px）",
+               abs(aux["r"] - right_edge) <= 1 and abs(cy(aux) - cy(sw)) <= 2 and aux["l"] >= qr["r"] - 0.5 and aux["l"] - sw["r"] >= 40, e)
+        else:
+            ok(f"{tag} {label}：幅 {w}px：問いが次の行に折り返す幅。右端のボタンは上段の右端（右 {aux['r']:.0f}、内側の右端 {right_edge:.0f}）で、問いの右（{qr['r']:.0f} <= {aux['l']:.0f}）、切り替えと重ならず離れている",
+               abs(aux["r"] - right_edge) <= 1 and aux["l"] >= qr["r"] - 0.5 and (aux["t"] >= sw["b"] - 0.5 or aux["l"] - sw["r"] >= 40), e)
+        ok(f"{tag} {label}：タイトルと切り替えは同じ行（タイトルの中心の高さの差 {abs(cy(h1) - cy(sw)):.1f}）",
+           abs(cy(h1) - cy(sw)) <= 2 and h1["h"] < 40, e)
+        # 1行：問いが1行（主観視点は言いかえの添え書きが入るので、1280px では問いの行の中で2行になる。そのほかは1行）
+        one = w >= 1280 and (view != "subjective" or w >= 1600)
+        if w >= 1280:
+            ok(f"{tag} {label}：上段は1行（問いの高さ {qr['h']:.0f}px、上段の高さ {t['h']:.0f}px）" if one else f"{tag} {label}：上段は1行に並ぶ（タイトル・切り替え・右端のボタン。主観視点は言いかえの添え書きが入るので、問いだけ問いの行の中で2行：高さ {qr['h']:.0f}px、上段 {t['h']:.0f}px）",
+               (qr["h"] <= 1.6 * e["qLineH"] and t["h"] <= 76) if one else (qr["h"] <= 2.2 * e["qLineH"] and t["h"] <= 90), e)
+    else:
+        ok(f"{tag} {label}：幅 {w}px：右端のボタンは切り替えの次の行（切り替えの下端 {sw['b']:.0f} <= ボタンの上端 {aux['t']:.0f}）、問いの行の前（ボタンの下端 {aux['b']:.0f} <= 問いの上端 {qr['t']:.0f}）で、右端（右 {aux['r']:.0f}、内側の右端 {right_edge:.0f}）",
+           aux["t"] >= sw["b"] - 0.5 and aux["b"] <= qr["t"] + 0.5 and abs(aux["r"] - right_edge) <= 1, e)
+        ok(f"{tag} {label}：幅 {w}px：上段は崩れずに折り返す（タイトル 1 行、切り替え・右端のボタン・問いが上から順、横にはみ出さない）",
+           h1["h"] < 40 and h1["b"] <= sw["t"] + 0.5 and e["overflowX"] <= 0 and e["inView"], e)
+    # 見た目：切り替えより一段小さく控えめ（枠線だけ、文字 16px）で、切り替えとは別のものに見える
+    ok(f"{tag} {label}：右端のボタンは切り替えより一段小さい（文字 {e['auxFs']:.0f}px"
+       + (f" < 切り替え {e['swFs']:.0f}px" if wide else "") + f"、高さ {aux['h']:.0f}px < 切り替えのボタン {e['swBtn']['h']:.0f}px）",
+       e["auxFs"] == 16 and (e["auxFs"] < e["swFs"] if wide else e["auxFs"] <= e["swFs"]) and aux["h"] < e["swBtn"]["h"], e)
+    if view != "blocks":
+        ok(f"{tag} {label}：右端のボタンは枠線だけ（地は透明 {e['auxBg']}、枠 {e['auxBorderW']:.0f}px。切り替えの枠は {e['swBorderW']:.0f}px の丸い形、ボタンの角の丸みは {e['auxRadius']}）で、切り替えとは別のものに見える",
+           e["auxBg"] in ("rgba(0, 0, 0, 0)", "transparent") and e["auxBorderW"] == 1 and e["auxBorderW"] < e["swBorderW"] and e["auxRadius"] != e["swRadius"], e)
+    else:
+        ok(f"{tag} {label}：選ばれた状態の右端のボタンは、切り替えの濃い塗り（{INK_BG}）ではなく、文字が太く、縁が太い（{e['auxBorderW']:.0f}px）。大きさは変わらない（高さ {aux['h']:.0f}px < {e['swBtn']['h']:.0f}px）",
+           e["auxBg"] != INK_BG and (int(e["auxWeight"]) >= 700) and e["auxBorderW"] >= 2 and aux["h"] < e["swBtn"]["h"], e)
+
+
+def pressed_state(page):
+    return page.evaluate("""() => ({ view: KotoApp.state.view, body: document.body.dataset.view,
+      ov: document.getElementById('btn-overview').getAttribute('aria-pressed'), sj: document.getElementById('btn-subjective').getAttribute('aria-pressed'),
+      bk: document.getElementById('btn-blocks').getAttribute('aria-pressed'), point: KotoApp.state.point })""")
+
+
+def expect_view(c, label, view):
+    """表示中の視点と、3 つのボタンの aria-pressed（表示中のものだけ true）"""
+    st = pressed_state(c.page)
+    want = {"overview": ("true", "false", "false"), "subjective": ("false", "true", "false"), "blocks": ("false", "false", "true")}[view]
+    ok(f"{c.tag} {label}：{ {'overview': '俯瞰視点', 'subjective': '主観視点', 'blocks': '町丁目の比較'}[view] }になる（state.view = {st['view']}、body = {st['body']}。aria-pressed は俯瞰・主観・町丁目の比較の順に {st['ov']}・{st['sj']}・{st['bk']}）",
+       st["view"] == view and st["body"] == view and (st["ov"], st["sj"], st["bk"]) == want, st)
+    return st
+
+
+def check_entry(p, w, h, tag):
+    """入口（右端のボタンと 3 キー）の押し方と、もう一度押したときに入る前の視点へ戻ること"""
+    b, page, reqs = open_page(p, w, h, tag)
+    c = Ctx(page, tag)
+    c.settle(300)
+
+    def click_aux():
+        page.click("#btn-blocks")
+        c.settle(900)
+
+    def key3():
+        page.keyboard.press("3")
+        c.settle(900)
+
+    def top_shot(name):
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=SHOTS + f"check-{tag}-entry-{name}.png", clip={"x": 0, "y": 0, "width": w, "height": page.evaluate("Math.ceil(document.querySelector('.top').getBoundingClientRect().bottom) + 8")})
+
+    # ---- 俯瞰視点から：ボタンで入る → もう一度押すと俯瞰に戻る
+    expect_view(c, "最初", "overview")
+    entry_layout(page, tag, "俯瞰視点の上段", w, "overview")
+    top_shot("overview")
+    click_aux()
+    expect_view(c, "俯瞰から右端のボタンを押す", "blocks")
+    entry_layout(page, tag, "町丁目の比較の上段", w, "blocks")
+    top_shot("blocks")
+    ok(f"{tag} 押したあとも、フォーカスは右端のボタンにある", page.evaluate("document.activeElement.id") == "btn-blocks", page.evaluate("document.activeElement.id"))
+    click_aux()
+    expect_view(c, "町丁目の比較で右端のボタンをもう一度押す（俯瞰から入った）", "overview")
+    ok(f"{tag} 俯瞰に戻ると、操作の帯・凡例・町丁目の一覧は出ない", page.evaluate("""() => !document.getElementById('subj-bar').offsetParent && !document.getElementById('blocks-legend').offsetParent && !document.getElementById('blocks-list').offsetParent""") is True, "")
+
+    # ---- 主観視点（東雲一丁目）から：ボタンで入る → もう一度押すと主観視点に戻り、地点はそのまま
+    page.click("#btn-subjective")
+    c.settle(700)
+    page.click("#subj-presets button:has-text('東雲一丁目')")
+    c.settle(1100)
+    st0 = expect_view(c, "主観視点で東雲一丁目を選ぶ", "subjective")
+    entry_layout(page, tag, "主観視点（東雲一丁目）の上段", w, "subjective")
+    top_shot("subjective")
+    click_aux()
+    expect_view(c, "主観から右端のボタンを押す", "blocks")
+    click_aux()
+    st1 = expect_view(c, "町丁目の比較で右端のボタンをもう一度押す（主観から入った）", "subjective")
+    ok(f"{tag} 主観視点に戻っても、地点は東雲一丁目のまま（{st1['point']}）", st1["point"] == st0["point"] and st1["point"]["preset"] == "東雲一丁目", (st0["point"], st1["point"]))
+
+    # ---- 3 キー：入る・もう一度押すと戻る（俯瞰から・主観から）
+    page.keyboard.press("1")
+    c.settle(700)
+    expect_view(c, "キー 1", "overview")
+    key3()
+    expect_view(c, "俯瞰でキー 3", "blocks")
+    key3()
+    expect_view(c, "町丁目の比較でキー 3 をもう一度（俯瞰から入った）", "overview")
+    page.keyboard.press("2")
+    c.settle(900)
+    expect_view(c, "キー 2", "subjective")
+    key3()
+    expect_view(c, "主観でキー 3", "blocks")
+    key3()
+    st2 = expect_view(c, "町丁目の比較でキー 3 をもう一度（主観から入った）", "subjective")
+    ok(f"{tag} キー 3 で戻っても、地点はそのまま（{st2['point']}）", st2["point"] == st0["point"], st2["point"])
+    key3()
+    page.keyboard.press("1")
+    c.settle(700)
+    expect_view(c, "町丁目の比較でキー 1", "overview")
+    key3()
+    page.keyboard.press("2")
+    c.settle(900)
+    expect_view(c, "町丁目の比較でキー 2", "subjective")
+
+    # ---- 切り替えのどちらかを押すと、その視点に移る。そのあと入り直して戻ると、入り直した前の視点
+    click_aux()
+    expect_view(c, "（主観から）右端のボタン", "blocks")
+    page.click("#btn-overview")
+    c.settle(800)
+    expect_view(c, "町丁目の比較で切り替えの「俯瞰視点」を押す", "overview")
+    click_aux()
+    key3()
+    expect_view(c, "俯瞰から入り直して、キー 3 で戻る（前に主観から入っていても、入り直した前の視点＝俯瞰）", "overview")
+    click_aux()
+    page.click("#btn-subjective")
+    c.settle(900)
+    expect_view(c, "町丁目の比較で切り替えの「主観視点」を押す", "subjective")
+    click_aux()
+    click_aux()
+    expect_view(c, "主観から入り直して、右端のボタンで戻る（前に俯瞰から入っていても、入り直した前の視点＝主観）", "subjective")
+
+    # ---- 一覧の行を選んで主観視点へ移ったあとに入り直すと、主観視点に戻る
+    click_aux()
+    row = page.locator("#blocks-list button.block-row").first
+    row.click()
+    c.settle(1000)
+    expect_view(c, "一覧の行を選ぶ", "subjective")
+    click_aux()
+    expect_view(c, "行を選んだあとで右端のボタン", "blocks")
+    click_aux()
+    expect_view(c, "もう一度押す（行を選んだ主観視点から入った）", "subjective")
+    ext = [u for u in reqs if not u.startswith(BASE)]
+    ok(f"{tag} 入口の確認：外部サーバーへの通信なし", not ext, ext)
+    b.close()
+
+
 # ---------------------------------------------------------------- 実行
 
 def static_checks():
@@ -1386,6 +1600,10 @@ def static_checks():
         html = fp.read()
     ok("index.html に id=\"btn-blocks\"（data-view=\"blocks\"）、id=\"blocks-list\"、id=\"blocks-legend\"、id=\"blocks-sort-desc\"、id=\"blocks-sort-asc\"（実装は app.js が作ってもよい。ここでは btn-blocks だけ必須）",
        'id="btn-blocks"' in html and 'data-view="blocks"' in html, "")
+    m = re.search(r'<div class="switch"[^>]*>(.*?)</div>', html, re.S)
+    sw_html = m.group(1) if m else ""
+    ok("index.html：切り替え（.switch）のボタンは「俯瞰視点」「主観視点」の2つだけで、btn-blocks は切り替えの外（class=\"aux-view\"、header.top の直下）",
+       len(re.findall(r"<button", sw_html)) == 2 and "btn-blocks" not in sw_html and re.search(r'<header class="top">.*<button[^>]*id="btn-blocks"[^>]*class="aux-view"[^>]*>.*</header>', html, re.S) is not None, sw_html[:200])
 
 
 with sync_playwright() as p:
@@ -1396,6 +1614,8 @@ with sync_playwright() as p:
     check_na(p)
     check_computing(p)
     check_legend_breakpoint(p)
+    for ew, eh, et in ((1600, 900, "pc"), (1280, 720, "md"), (390, 844, "sp")):
+        check_entry(p, ew, eh, et + "-entry")
 
 ok("見出しの下の文は、中央値が 0 の町丁目ではなく、中央値が 1 未満の町丁目（0.5 も入る）を数えている：両者が違う条件が 1 つ以上ある（%d 件）" % sum(1 for a_, b_ in UNDER1_SEEN if a_ != b_), any(a_ != b_ for a_, b_ in UNDER1_SEEN), sorted(set(UNDER1_SEEN))[:6])
 amb = sorted({(a_[2], a_[3]) for a_ in HALF_SPLIT})
