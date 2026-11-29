@@ -27,7 +27,7 @@
  *     届く施設の一覧で名前が「…」で省略されているときも、カーソルを重ねると #pop に全体を出す。
  *   - 地図に描くものは layers.roads（道）と layers.subjective（点・円）。どちらも拡大・移動の g の中にあり、
  *     座標は projection([lon, lat]) の値。点の r は 1/k 倍、線は vector-effect: non-scaling-stroke。
- *   - 町丁目の比較（3つ目の視点、state.view === 'blocks'）：155 町丁目それぞれの「歩いて N 分で届く施設数」の中央値・最小・最大を並べる。
+ *   - 町丁目の比較（切り替えの外の補足の画面、state.view === 'blocks'。上段の右端のボタンか 3 キーで入り、もう一度押すと入る前の視点に戻る）：155 町丁目それぞれの「歩いて N 分で届く施設数」の中央値・最小・最大を並べる。
  *     値は KotoWalk.blockStats(grid, gridReach.ok, countReach(...), 町丁目の数)（computeBlocks()。分数・絞り込み・gridReach が変わったときだけ計算し直す）。
  *     地図は町丁目の面を中央値の5段階で塗り分け（class choro-0〜4、色は CSS の変数。人口 0 の町丁目は灰色に斜線、class is-nopop。順位・見出し・色の区切りは人が住む町丁目だけで決める）、パネルは見出し・絞り込み・一覧（#blocks-list）。
  *     行・面のクリックは、その町丁目の代表点（cx, cy）を地点にして主観視点へ移る。
@@ -122,7 +122,8 @@
   // ---------- 2. 状態 ----------
 
   const state = {
-    view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）| 'blocks'（町丁目の比較）
+    view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）| 'blocks'（町丁目の比較。切り替えの外、上段の右端のボタン #btn-blocks から入る）
+    blocksFrom: 'overview', // 町丁目の比較に入る前の視点（'overview' | 'subjective'）。#btn-blocks と 3 キーをもう一度押すと、ここへ戻る
     blockSort: 'desc',     // 町丁目の比較の一覧の並び：'desc'（多い順）| 'asc'（少ない順）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
@@ -636,6 +637,7 @@
   // ---------- 6. 描画 ----------
 
   function setState(patch) {
+    if (patch.view === 'blocks' && state.view !== 'blocks') state.blocksFrom = state.view;   // 入る前の視点を覚える
     Object.assign(state, patch);
     render();
   }
@@ -691,7 +693,7 @@
     const subj = state.view === 'subjective';
     const bar = subj || state.view === 'blocks';       // 操作の帯：主観視点は地点と分数、町丁目の比較は分数だけ（CSS が body[data-view] で出し分ける）
     document.body.dataset.view = state.view;
-    document.querySelectorAll('.switch button').forEach((b) => {
+    document.querySelectorAll('.switch button, .aux-view').forEach((b) => {     // 切り替えの2つと、右端の「町丁目の比較」：表示中の視点のボタンだけ押された状態
       b.setAttribute('aria-pressed', String(b.dataset.view === state.view));
     });
     const q = QUESTIONS[state.view];
@@ -1915,6 +1917,7 @@
   }
 
   function setView(view) {
+    if (view === 'blocks' && state.view === 'blocks') view = state.blocksFrom;     // 町丁目の比較でもう一度押すと、入る前の視点へ戻る
     if (view !== state.view) setState({ view });
   }
 
@@ -1938,7 +1941,7 @@
   }
 
   function bindInputs() {
-    document.querySelectorAll('.switch button').forEach((b) => {
+    document.querySelectorAll('.switch button, .aux-view').forEach((b) => {
       b.addEventListener('click', () => setView(b.dataset.view));
     });
 
@@ -1955,7 +1958,7 @@
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (event.key === '1') setView('overview');
       else if (event.key === '2') setView('subjective');
-      else if (event.key === '3') setView('blocks');
+      else if (event.key === '3') setView('blocks');      // 町丁目の比較に入る。町丁目の比較の中でもう一度押すと戻る
       else if (!event.repeat && (event.key === 'l' || event.key === 'L' || event.code === 'KeyL')) setState({ labels: !state.labels });
     });
 
