@@ -16,6 +16,7 @@
   <div class="switch" role="group" aria-label="視点の切り替え">
     <button type="button" id="btn-overview" data-view="overview" aria-pressed="true">俯瞰視点<kbd aria-hidden="true">1</kbd></button>
     <button type="button" id="btn-subjective" data-view="subjective" aria-pressed="false">主観視点<kbd aria-hidden="true">2</kbd></button>
+    <button type="button" id="btn-blocks" data-view="blocks" aria-pressed="false">町丁目の比較<kbd aria-hidden="true">3</kbd></button>
   </div>
   <p id="question" class="question" aria-live="polite"><span class="who" id="question-who"></span><span id="question-text"></span><span class="gloss" id="question-gloss" hidden></span></p>
 </header>
@@ -26,15 +27,15 @@
   <div class="map-col">
 
     <div id="subj-bar" class="subj-bar" hidden>
-      <div class="bar-row">
+      <div class="bar-row bar-points">
         <span class="bar-label">地点</span>
         <div id="subj-presets" class="presets" role="group" aria-label="地点"></div>
       </div>
       <div class="bar-row">
-        <span class="bar-hint">地図をクリックしても選べます</span>
+        <span class="bar-hint bar-click">地図をクリックしても選べます</span>
         <span class="bar-label">徒歩</span>
         <div id="subj-minute-btns" class="minutes" role="group" aria-label="徒歩の分数"></div>
-        <span class="bar-hint"><span class="nb">80 m を1分として計算</span><span class="nb">（年代によらず同じ）</span></span>
+        <span class="bar-hint"><span class="nb">80 m を1分として計算</span><span class="nb nb-age">（年代によらず同じ）</span></span>
       </div>
     </div>
 
@@ -48,6 +49,8 @@
         <button type="button" id="labels-toggle" aria-pressed="true" title="地名の表示と非表示（L キー）">地名</button>
       </div>
       <p id="map-guide" class="map-guide" hidden>地図をクリックして地点を選ぶ</p>
+      <!-- 町丁目の比較：中央値の5段階の色（app.js が中身を作る） -->
+      <div id="blocks-legend" class="blocks-legend" aria-label="凡例：町丁目ごとの中央値" hidden></div>
       <p id="map-status" class="map-status" role="status">読み込み中</p>
     </div>
 
@@ -97,6 +100,20 @@
 
     <!-- 主観視点：届く施設の一覧（パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
     <section id="subj-list" class="sec sec-list" aria-label="届く施設の一覧" hidden></section>
+
+    <!-- 町丁目の比較：155 町丁目の一覧（中央値の順。パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
+    <section id="blocks-list" class="sec sec-list sec-blocks" aria-labelledby="blocks-list-h" hidden>
+      <div class="blist-head">
+        <h2 id="blocks-list-h">町丁目の一覧</h2>
+        <div class="sortbtns" role="group" aria-label="並び">
+          <button type="button" id="blocks-sort-desc" aria-pressed="true">多い順</button>
+          <button type="button" id="blocks-sort-asc" aria-pressed="false">少ない順</button>
+        </div>
+      </div>
+      <p class="blist-note">棒は町内に均等に置いた地点の中央値、線は最小〜最大です（住まいの位置ではありません）。区外の施設は数えていないので、区境の町は実際より少なく出ます。行を選ぶと、その町の代表点の主観視点に移ります（代表点の数は中央値と同じとは限りません）</p>
+      <p id="blocks-msg" class="subj-message" role="status" hidden></p>
+      <ul id="blocks-ul" class="blocks-ul" aria-label="町丁目の一覧（中央値の順）"></ul>
+    </section>
 
   </aside>
 </main>

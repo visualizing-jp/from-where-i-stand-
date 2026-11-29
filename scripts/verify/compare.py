@@ -12,6 +12,8 @@
   6 は差 0.1 ポイント以内を一致とする。
   8, 11 の重みは格子点ごとの差 1e-9 以内を一致とし、8 の年代別の合計は全町丁目の合計（AGE_TOTALS）との差 1e-6 以内を一致とする。
   9, 10 の割合は差 0.1 ポイント以内、届く施設数は完全一致。
+  12 は 155町丁目 × 4条件（全大区分の5・10・15分、大区分「子育て」だけの10分）で n・min・median・max が完全に一致すること
+  （NaN は JSON では null。null どうしは一致とみなす。中央値は 0.5 刻みの値なので、差の許容はない）。
 """
 import copy
 import json
@@ -46,6 +48,7 @@ ITEMS = {
     '10': '10 大区分「子育て」だけの届く施設数と割合',
     '10補足': '10補足 子育てだけの格子点ごとの届く施設数',
     '11': '11 weightsFor(pop) と gridReach.weight',
+    '12': '12 町丁目ごとの届く施設数の n・最小・中央値・最大（blockStats）',
 }
 
 
@@ -314,7 +317,66 @@ def compare(py, js):
     # ---- 8〜11: 年代別 ----
     if 'age' in py and 'age' in js:
         compare_age(py, js, res, kp, kj, perm)
+    # ---- 12: 町丁目ごとの集計 ----
+    if 'block_stats' in py and 'block_stats' in js:
+        compare_block_stats(py, js, res)
     return res
+
+
+BS_FIELDS = ['n', 'min', 'median', 'max']
+
+
+def same_value(a, b):
+    """完全一致。None（NaN）どうしは一致。"""
+    if a is None or b is None:
+        return a is None and b is None
+    return a == b
+
+
+def compare_block_stats(py, js, res):
+    bp, bj = py['block_stats'], js['block_stats']
+    r = new(res, ITEMS['12'])
+    r['names_same'] = bp['names'] == bj['names']
+    if not r['names_same']:
+        r['mismatch'] += 1
+        r['details'].append(dict(kind='names'))
+    names = bp['names']
+    r['conditions_same'] = sorted(bp['conditions']) == sorted(bj['conditions'])
+    if not r['conditions_same']:
+        r['mismatch'] += 1
+        r['details'].append(dict(kind='conditions', py=sorted(bp['conditions']), js=sorted(bj['conditions'])))
+    r['blocks'] = len(names)
+    r['by_condition'] = {}
+    for key in bp['conditions']:
+        if key not in bj['conditions']:
+            continue
+        cp_, cj_ = bp['conditions'][key], bj['conditions'][key]
+        bad = 0
+        for f in BS_FIELDS:
+            if len(cp_[f]) != len(cj_[f]) or len(cp_[f]) != len(names):
+                r['mismatch'] += 1
+                bad += 1
+                r['details'].append(dict(kind='length', condition=key, field=f, py=len(cp_[f]), js=len(cj_[f])))
+        for b in range(len(names)):
+            row_ok = all(b < len(cp_[f]) and b < len(cj_[f]) and same_value(cp_[f][b], cj_[f][b]) for f in BS_FIELDS)
+            if row_ok:
+                r['match'] += 1
+            else:
+                r['mismatch'] += 1
+                bad += 1
+                if len(r['details']) < 200:
+                    r['details'].append(dict(condition=key, block=b, name=names[b] if b < len(names) else None,
+                                             py={f: cp_[f][b] if b < len(cp_[f]) else None for f in BS_FIELDS},
+                                             js={f: cj_[f][b] if b < len(cj_[f]) else None for f in BS_FIELDS}))
+        md = [x for x in cp_['median'] if x is not None]
+        r['by_condition'][key] = dict(
+            mismatch_blocks=bad, n_blocks=len(names),
+            median_min=min(md) if md else None, median_max=max(md) if md else None,
+            n_zero=[names[b] for b in range(len(names)) if cp_['n'][b] == 0],
+            n_total=sum(cp_['n']),
+            median_half=[names[b] for b in range(len(names)) if cp_['median'][b] is not None and cp_['median'][b] != int(cp_['median'][b])],
+            n_zero_js=[names[b] for b in range(len(names)) if cj_['n'][b] == 0],
+            median_half_js=sum(1 for x in cj_['median'] if x is not None and x != int(x)))
 
 
 def compare_age(py, js, res, kp, kj, perm):
@@ -524,6 +586,13 @@ def show(res):
         print('11 最大差', r['max_diff'], '合計', r['sums'])
         for name, v in res['key_values_10min_age'].items():
             print('10分・年代別', name, json.dumps(v, ensure_ascii=False))
+    if ITEMS['12'] in res:
+        r = res[ITEMS['12']]
+        print('12 町丁目', r['blocks'], '／ 名前の並び一致', r['names_same'], '／ 条件の一致', r['conditions_same'])
+        for key, v in r['by_condition'].items():
+            print('12 %-8s 不一致の町丁目 %d／中央値 最小 %s 最大 %s／n=0 の町丁目 %d %s／中央値が .5 の町丁目 %d（JS %d）／n の合計 %d'
+                  % (key, v['mismatch_blocks'], v['median_min'], v['median_max'], len(v['n_zero']), v['n_zero'], len(v['median_half']),
+                     v['median_half_js'], v['n_total']))
 
 
 def selftest(py_path, js_path, workdir):
@@ -577,6 +646,15 @@ def selftest(py_path, js_path, workdir):
     t['age']['childcare']['counts']['10'][800] += 1
     # 11: weightsFor(pop) の1点を +1e-6
     t['age']['pop_weights'][900] += 1e-6
+    # 12: 町丁目の n を +1／中央値を +0.5／最小を別の値に／n=0 の町丁目（あれば）の NaN を数値に（条件ごとに別の町丁目）
+    if 'block_stats' in t:
+        cs = t['block_stats']['conditions']
+        k0, k1, k2, k3 = 'all_5', 'all_10', 'all_15', next(k for k in cs if k.endswith('_10') and not k.startswith('all'))
+        cs[k0]['n'][10] += 1
+        cs[k1]['median'][20] += 0.5
+        cs[k2]['min'][30] = (cs[k2]['min'][30] or 0) + 1
+        cs[k3]['max'][40] = (cs[k3]['max'][40] or 0) + 1
+        cs[k3]['median'][50] = None if cs[k3]['median'][50] is not None else 0.0
     path = os.path.join(workdir, 'py_tampered_tmp.json')
     json.dump(t, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
     try:
@@ -614,6 +692,10 @@ def selftest(py_path, js_path, workdir):
     print('境界差の分類（上限 800 m に対し双方 800.0003 m で集合だけずれた場合）: 境界差 %d -> %d、不一致 %d -> %d %s'
           % (b2['near_boundary'], r2['near_boundary'], b2['mismatch'], r2['mismatch'], '正しく境界差に分類' if cls else '★分類できず'))
     allok &= cls
+    # 12: NaN（null）どうしは一致、NaN と数値は不一致、0 と NaN も不一致
+    nan_ok = same_value(None, None) and not same_value(None, 0) and not same_value(0, None) and same_value(2.5, 2.5) and not same_value(2.5, 2.0)
+    print('項目12 null どうしは一致・null と 0 は不一致:', '確認' if nan_ok else '★判定が違う')
+    allok &= nan_ok
     print('自己テスト', '合格' if allok else '不合格')
     return 0 if allok else 1
 

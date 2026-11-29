@@ -1464,6 +1464,81 @@ test('shareBelow：手で数えた例', () => {
   approx(KotoWalk.shareBelow(new Int32Array(0), new Float64Array(0), 1), 0, 0);
 });
 
+test('blockStats：手で数えた例（n、min、max、奇数・偶数個の中央値、ok = 0 の点、n = 0、格子点のない町丁目）', () => {
+  // 町丁目 0：ok = 1 が 3 点（奇数）。ok = 0 の点に大きな値 99 があるが数えない
+  // 町丁目 1：ok = 1 が 4 点（偶数）。中央の 2 つ 2 と 5 の平均 3.5
+  // 町丁目 2：すべて ok = 0（n = 0）
+  // 町丁目 3：格子点が 1 つもない
+  // 町丁目 4：ok = 1 が 1 点
+  // 町丁目 5：ok = 1 が 2 点。中央の 2 つ 3 と 4 の平均 3.5（4 と 3 の順で並ぶ）
+  const block = Int32Array.from([0, 1, 0, 2, 1, 0, 1, 1, 0, 2, 4, 5, 5]);
+  const ok = Uint8Array.from([1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1]);
+  const counts = Int32Array.from([7, 5, 1, 50, 2, 4, 0, 9, 99, 60, 8, 4, 3]);
+  const grid = { lon: new Float64Array(13), lat: new Float64Array(13), block, weight: new Float64Array(13) };
+  const r = KotoWalk.blockStats(grid, ok, counts, 6);
+  // 町丁目 0：ok = 1 の値は 7, 1, 4 → 並べて 1, 4, 7
+  // 町丁目 1：5, 2, 0, 9 → 0, 2, 5, 9
+  assert.deepEqual(Array.from(r.n), [3, 4, 0, 0, 1, 2]);
+  assert.equal(r.min[0], 1);
+  assert.equal(r.median[0], 4);
+  assert.equal(r.max[0], 7);
+  assert.equal(r.min[1], 0);
+  assert.equal(r.median[1], 3.5);
+  assert.equal(r.max[1], 9);
+  for (const b of [2, 3]) {
+    assert.ok(Number.isNaN(r.min[b]) && Number.isNaN(r.median[b]) && Number.isNaN(r.max[b]), `町丁目 ${b} は NaN`);
+  }
+  assert.equal(r.min[4], 8);
+  assert.equal(r.median[4], 8);
+  assert.equal(r.max[4], 8);
+  assert.equal(r.min[5], 3);
+  assert.equal(r.median[5], 3.5);
+  assert.equal(r.max[5], 4);
+  // 型と長さ（どれも blockCount）
+  assert.ok(r.n instanceof Int32Array);
+  assert.ok(r.min instanceof Float64Array && r.median instanceof Float64Array && r.max instanceof Float64Array);
+  for (const k of ['n', 'min', 'median', 'max']) assert.equal(r[k].length, 6, k);
+});
+
+test('blockStats：n の合計は ok = 1 の点の数。末尾に格子点のない町丁目があっても長さは blockCount', () => {
+  const grid = {
+    lon: new Float64Array(3), lat: new Float64Array(3),
+    block: Int32Array.from([0, 0, 2]), weight: new Float64Array(3)
+  };
+  const r = KotoWalk.blockStats(grid, Uint8Array.of(1, 0, 1), Int32Array.of(3, 4, 5), 5);
+  assert.deepEqual(Array.from(r.n), [1, 0, 1, 0, 0]);
+  assert.equal(r.median[0], 3);
+  assert.equal(r.median[2], 5);
+  assert.ok(Number.isNaN(r.median[1]) && Number.isNaN(r.max[3]) && Number.isNaN(r.min[4]));
+  // 格子点が 0 個・町丁目が 0 個
+  const empty = { lon: new Float64Array(0), lat: new Float64Array(0), block: new Int32Array(0), weight: new Float64Array(0) };
+  const e = KotoWalk.blockStats(empty, new Uint8Array(0), new Int32Array(0), 2);
+  assert.deepEqual(Array.from(e.n), [0, 0]);
+  assert.ok(Number.isNaN(e.min[0]) && Number.isNaN(e.median[1]));
+  assert.equal(KotoWalk.blockStats(empty, new Uint8Array(0), new Int32Array(0), 0).n.length, 0);
+});
+
+test('blockStats：countReach の結果と組み合わせた手計算、入力を書き換えない、引数の検査', () => {
+  const gr = handGridReach(); // 格子点 4 つ、ok = [1, 1, 0, 1]
+  const grid = { lon: new Float64Array(4), lat: new Float64Array(4), block: Int32Array.from([0, 0, 1, 1]), weight: new Float64Array(4) };
+  const counts = KotoWalk.countReach(gr, Uint8Array.of(1, 1, 1), 1300); // [2, 1, 0, 3]
+  const copyCounts = Int32Array.from(counts);
+  const copyOk = Uint8Array.from(gr.ok);
+  const r = KotoWalk.blockStats(grid, gr.ok, counts, 2);
+  assert.deepEqual(Array.from(r.n), [2, 1]);
+  assert.deepEqual([r.min[0], r.median[0], r.max[0]], [1, 1.5, 2]);
+  assert.deepEqual([r.min[1], r.median[1], r.max[1]], [3, 3, 3]); // ok = 0 の点（0 件）は数えない
+  assert.deepEqual(Array.from(counts), Array.from(copyCounts));
+  assert.deepEqual(Array.from(gr.ok), Array.from(copyOk));
+  // 長さが合わない
+  assert.throws(() => KotoWalk.blockStats(grid, Uint8Array.of(1, 1, 1), counts, 2), RangeError);
+  assert.throws(() => KotoWalk.blockStats(grid, gr.ok, Int32Array.of(1, 2, 3), 2), RangeError);
+  // blockCount が小さすぎる（格子点の町丁目の番号が収まらない）
+  assert.throws(() => KotoWalk.blockStats(grid, gr.ok, counts, 1), RangeError);
+  assert.throws(() => KotoWalk.blockStats(grid, gr.ok, counts, -1), TypeError);
+  assert.throws(() => KotoWalk.blockStats(grid, gr.ok, counts, 1.5), TypeError);
+});
+
 // ------------------------------------------------------------------ 実データ（blocks.geojson・walk.json・facilities.json）
 
 const DATA_DIR = path.join(__dirname, '..', 'site', 'data');
@@ -1704,6 +1779,44 @@ test('実データ：5 町丁目の届く施設数（記録用の値）と、問
 
 
 // ------------------------------------------------------------------ ブラウザの読み込み
+
+test('実データ：blockStats は町丁目ごとの n の合計が ok = 1 の格子点の総数に一致し、素朴な実装と一致する', (t) => {
+  const { blocks, facilities, grid, gr } = realData();
+  const nb = blocks.features.length;
+  assert.equal(nb, 155);
+  const np = grid.lon.length;
+  const counts = KotoWalk.countReach(gr, new Uint8Array(facilities.length).fill(1), 800);
+  const r = KotoWalk.blockStats(grid, gr.ok, counts, nb);
+  for (const k of ['n', 'min', 'median', 'max']) assert.equal(r[k].length, nb, k);
+
+  let okTotal = 0;
+  for (let i = 0; i < np; i++) if (gr.ok[i]) okTotal++;
+  let nSum = 0;
+  for (let b = 0; b < nb; b++) nSum += r.n[b];
+  assert.equal(nSum, okTotal, 'n の合計 = ok = 1 の格子点の総数');
+
+  // 仕様の文をそのまま書いた素朴な実装（町丁目ごとに配列を作って並べ替える）と比べる
+  let emptyBlocks = 0;
+  let halfMedians = 0;
+  for (let b = 0; b < nb; b++) {
+    const v = [];
+    for (let i = 0; i < np; i++) if (grid.block[i] === b && gr.ok[i] === 1) v.push(counts[i]);
+    v.sort((a, c) => a - c);
+    assert.equal(r.n[b], v.length, `町丁目 ${b} の n`);
+    if (v.length === 0) {
+      emptyBlocks++;
+      assert.ok(Number.isNaN(r.min[b]) && Number.isNaN(r.median[b]) && Number.isNaN(r.max[b]), `町丁目 ${b} は NaN`);
+      continue;
+    }
+    const med = v.length % 2 === 1 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+    if (med % 1 !== 0) halfMedians++;
+    assert.equal(r.min[b], v[0], `町丁目 ${b} の min`);
+    assert.equal(r.max[b], v[v.length - 1], `町丁目 ${b} の max`);
+    assert.equal(r.median[b], med, `町丁目 ${b} の median`);
+    assert.ok(r.min[b] <= r.median[b] && r.median[b] <= r.max[b]);
+  }
+  t.diagnostic(`実データ blockStats：町丁目 ${nb}、格子点 ${np}、ok = 1 の点 ${okTotal}、n = 0 の町丁目 ${emptyBlocks}、中央値が .5 の町丁目 ${halfMedians}`);
+});
 
 test('ブラウザ形式：module のない環境で <script> として読むと KotoWalk になる', () => {
   const src = fs.readFileSync(WALK_PATH, 'utf8');

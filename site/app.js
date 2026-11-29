@@ -27,6 +27,10 @@
  *     届く施設の一覧で名前が「…」で省略されているときも、カーソルを重ねると #pop に全体を出す。
  *   - 地図に描くものは layers.roads（道）と layers.subjective（点・円）。どちらも拡大・移動の g の中にあり、
  *     座標は projection([lon, lat]) の値。点の r は 1/k 倍、線は vector-effect: non-scaling-stroke。
+ *   - 町丁目の比較（3つ目の視点、state.view === 'blocks'）：155 町丁目それぞれの「歩いて N 分で届く施設数」の中央値・最小・最大を並べる。
+ *     値は KotoWalk.blockStats(grid, gridReach.ok, countReach(...), 町丁目の数)（computeBlocks()。分数・絞り込み・gridReach が変わったときだけ計算し直す）。
+ *     地図は町丁目の面を中央値の5段階で塗り分け（class choro-0〜4、色は CSS の変数。人口 0 の町丁目は灰色に斜線、class is-nopop。順位・見出し・色の区切りは人が住む町丁目だけで決める）、パネルは見出し・絞り込み・一覧（#blocks-list）。
+ *     行・面のクリックは、その町丁目の代表点（cx, cy）を地点にして主観視点へ移る。
  *   - 地名（layers.places）：町名 45 と町丁目名 155 の text を1回だけ作り、倍率 k が placeSwitchK 以上のときは町丁目名、
  *     未満のときは町名を出す。文字の大きさと縁取りは 1/k 倍にして、画面上で 14px に保つ。
  *     どれを出すかは updatePlaceLabels() が、拡大・移動のたびに、人口の多い順に、画面上の外接矩形が
@@ -62,8 +66,11 @@
     overview: { who: '行政の問い', text: '施設の配置に偏りはないか' },
     // gloss：その問いを言いかえた、より普遍的な問い。「私の近くに何があるか」は、
     // 題材（施設と徒歩圏）を離れれば「このデータは、私にとってどんな意味があるか」という問いになる
-    subjective: { who: '住民の問い', text: '私の近くに何があるか', gloss: '言いかえると、私にとってどんな意味があるか' }
+    subjective: { who: '住民の問い', text: '私の近くに何があるか', gloss: '言いかえると、私にとってどんな意味があるか' },
+    // 町丁目の比較：主観視点で見た「ここ」の数字を区全体に置き直す。問いは俯瞰の側（行政の問い）
+    blocks: { who: '行政の問い', text: 'どの町が届きにくいか' }
   };
+  const VIEW_TITLES = { overview: '俯瞰', subjective: '主観', blocks: '町丁目の比較' };
 
   // 周辺の市区町村のうち、名前を地図に添えるもの（画面内に代表点が入るものだけ描く）
   const LABEL_NEIGHBORS = new Set(['中央区', '港区', '墨田区', '江戸川区', '品川区', '台東区', '大田区']);
@@ -89,6 +96,11 @@
     popAge: '令和2年国勢調査（年齢不詳を除く）。町丁目内は均等とみなした推計',
     area: '区内に 100 m 間隔で置いた地点。川や海の上を除く'
   };
+  const BLOCK_NA_TEXT = '計算できません';     // 町丁目内に計算できる地点（gridReach.ok = 1 の格子点）が1つもないとき
+  const BLOCK_LEVELS = 5;                    // 中央値の塗り分けの段階
+  const BLOCK_FEW_MAX = 5;                   // 人が住む町丁目の中央値の最大値がこれ未満のときは 1 件刻み
+  const BLOCK_NOPOP_TEXT = '人口 0（順位なし）';   // 凡例の斜線の見本
+  const CATS_NONE_TEXT = '大区分を1つ以上選ぶと、比較を表示します';
   const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
 
   // 地名（地図の上の文字）
@@ -109,7 +121,8 @@
   // ---------- 2. 状態 ----------
 
   const state = {
-    view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）
+    view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）| 'blocks'（町丁目の比較）
+    blockSort: 'desc',     // 町丁目の比較の一覧の並び：'desc'（多い順）| 'asc'（少ない順）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
     point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルはその地点の町丁目名（pointLabel）
@@ -142,6 +155,13 @@
   };
   let subjCache = null;    // 地点と分数ごとの計算結果（絞り込みでは計算し直さない）
   let ageWeightsCache = null;  // 年代ごとの格子点の重み {gridReach, byKey}（gridReach が変わったら作り直す。絞り込み・地点・分数には依存しない）
+  let blocksCache = null;  // 町丁目の比較の計算結果（computeBlocks）。gridReach・分数・絞り込みが変わるまで使い回す
+  let blocksListKey = null;   // 一覧を最後に作ったときの条件（同じなら作り直さない）
+  let blocksListSort = null;  // 一覧を最後に作ったときの並び（変わったら先頭、または「いまの地点」の行へスクロールし直す）
+  let blocksPainted = false;  // 地図の町丁目を中央値で塗り分けているか
+  let lastView = null;        // 直前の render() の視点（町丁目の比較に入ったときを見分ける）
+  let pointBlockCache = { key: null, index: -1 };
+  let blockIndexByKey = new Map();
   let layoutVersion = 0;   // layout() のたびに増える（道の線の座標を作り直す目印）
   let roadsKey = null;
   let listKey = null;
@@ -164,9 +184,15 @@
 
   // 描く順（下から上）。gZoom の中が拡大・移動の対象
   const gZoom = svg.append('g').attr('id', 'zoom-root');
+  // 人口 0 の町丁目の斜線（灰色の面に斜線。町丁目の比較の地図 .chome.is-nopop と、凡例の見本 .bl-sw.is-nopop が同じ見た目になるよう CSS で色を決める）
+  const hatch = svg.append('defs').append('pattern').attr('id', 'hatch-nopop')
+    .attr('width', 7).attr('height', 7).attr('patternUnits', 'userSpaceOnUse').attr('patternTransform', 'rotate(45)');
+  hatch.append('rect').attr('class', 'hatch-bg').attr('width', 7).attr('height', 7);
+  hatch.append('line').attr('class', 'hatch-line').attr('x1', 0).attr('y1', 0).attr('x2', 0).attr('y2', 7);
   const layers = {
     neighbors: gZoom.append('g').attr('id', 'layer-neighbors'),
     blocks: gZoom.append('g').attr('id', 'layer-blocks'),
+    highlight: gZoom.append('g').attr('id', 'layer-highlight'),     // 町丁目の比較：カーソルを重ねた町丁目の縁
     roads: gZoom.append('g').attr('id', 'layer-roads'),             // 主観視点：歩いて届く道
     facilities: gZoom.append('g').attr('id', 'layer-facilities'),   // 俯瞰視点：施設の点
     subjective: gZoom.append('g').attr('id', 'layer-subjective'),   // 主観視点：円・届く施設の点
@@ -182,7 +208,7 @@
   let cameraKey = null;
 
   let blockSel = null, facilitySel = null, neighborLabelSel = null;
-  let markerSel = null;
+  let markerSel = null, highlightSel = null;
 
   // ---------- 4. データの読み込み ----------
 
@@ -211,6 +237,7 @@
       const byName = new Map(blocks.features.map((f) => [f.properties.name, f.properties]));
       data.presets = PRESET_NAMES.filter((n) => byName.has(n))
         .map((n) => ({ name: n, lon: byName.get(n).cx, lat: byName.get(n).cy }));
+      blockIndexByKey = new Map(blocks.features.map((f, i) => [f.properties.key, i]));
       data.blockList = blocks.features.map((f) => ({
         name: f.properties.name, lon: f.properties.cx, lat: f.properties.cy, town: townOf(f.properties.name)
       }));
@@ -269,7 +296,14 @@
         const info = infoFor(d, false);
         showTooltip(event, info.title, info.sub);
       })
-      .on('pointermove', (event) => moveTooltip(event))
+      .on('pointermove', (event, d) => {
+        moveTooltip(event);
+        // ポインタが実際に動いたときだけ、一覧を動かす（動かしていないのに、再描画で面の位置が変わって重なっただけのときは、一覧のスクロールを変えない）
+        if (state.view === 'blocks' && movedBy(event)) {
+          const row = document.querySelector('#blocks-ul .block-row[data-key="' + d.properties.key + '"]');
+          if (row) scrollRowIntoView(row, false);
+        }
+      })
       .on('pointerleave', function () {
         d3.select(this).classed('is-hover', false);
         if (!tooltipPinned) hideTooltip();
@@ -289,13 +323,31 @@
       .attr('class', 'chome')
       .on('pointerenter', function (event, d) {
         d3.select(this).classed('is-hover', true);
-        showTooltip(event, d.properties.name, '人口 ' + fmt(d.properties.pop) + ' 人');
+        if (state.view === 'blocks') {
+          // 町丁目の比較：町丁目名・中央値（最小〜最大）・人口。一覧の同じ町丁目の行も強調する
+          const idx = blockIndexByKey.get(d.properties.key);
+          const t = blockTooltipText(idx);
+          showTooltip(event, d.properties.name, t);
+          highlightBlock(idx, movedBy(event) ? 'map' : null);
+        } else {
+          showTooltip(event, d.properties.name, '人口 ' + fmt(d.properties.pop) + ' 人');
+        }
       })
-      .on('pointermove', (event) => moveTooltip(event))
+      .on('pointermove', (event, d) => {
+        moveTooltip(event);
+        // ポインタが実際に動いたときだけ、一覧を動かす（動かしていないのに、再描画で面の位置が変わって重なっただけのときは、一覧のスクロールを変えない）
+        if (state.view === 'blocks' && movedBy(event)) {
+          const row = document.querySelector('#blocks-ul .block-row[data-key="' + d.properties.key + '"]');
+          if (row) scrollRowIntoView(row, false);
+        }
+      })
       .on('pointerleave', function () {
         d3.select(this).classed('is-hover', false);
         if (!tooltipPinned) hideTooltip();
+        if (state.view === 'blocks') highlightBlock(null);
       });
+
+    highlightSel = layers.highlight.append('path').attr('class', 'block-highlight').attr('display', 'none');
 
     // 区の外形（ward）の線は描かない（海の上まで広がるため）。ward は投影の範囲決めにだけ使う
 
@@ -457,6 +509,7 @@
   function drawGeometry() {
     layers.neighbors.selectAll('path').attr('d', path);
     blockSel.attr('d', path);
+    if (highlightSel) highlightSel.attr('display', 'none');     // 縁の形は投影に依存するので、作り直すまで消す
 
     facilitySel.each(function (d) {
       const p = projection([d.lon, d.lat]);
@@ -545,6 +598,7 @@
 
   function currentCameraKey() {
     if (state.view === 'overview') return 'overview';
+    if (state.view === 'blocks') return 'blocks';          // カメラは区全体（俯瞰と同じ）。視点が変わったら区全体に戻す
     if (!state.point) return 'subjective-none';
     return ['subjective', state.point.lon, state.point.lat, state.minutes].join('|');
   }
@@ -589,6 +643,7 @@
   function clearHover() {
     hideTooltip();
     svg.selectAll('.is-hover').classed('is-hover', false);
+    highlightBlock(null);
   }
 
   // ---------- 6. 描画 ----------
@@ -605,13 +660,19 @@
     syncLayout();            // 操作の帯の出入りで地図の大きさが変わったら、投影を作り直す
     renderFilter();
     renderCamera();
+    const entering = state.view === 'blocks' && lastView !== 'blocks';
+    if (state.view !== 'blocks') leaveBlocksView();
     if (state.view === 'overview') {
       renderOverviewMap();
       renderOverviewPanel();
+    } else if (state.view === 'blocks') {
+      renderBlocksMap();
+      renderBlocksPanel(entering);
     } else {
       renderSubjectiveMap();
       renderSubjectivePanel();
     }
+    lastView = state.view;
     updatePlaceLabels();     // 地名：表示・非表示、地点の移動（地点のラベルとの重なり）
   }
 
@@ -641,6 +702,7 @@
 
   function renderHeader() {
     const subj = state.view === 'subjective';
+    const bar = subj || state.view === 'blocks';       // 操作の帯：主観視点は地点と分数、町丁目の比較は分数だけ（CSS が body[data-view] で出し分ける）
     document.body.dataset.view = state.view;
     document.querySelectorAll('.switch button').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.view === state.view));
@@ -650,9 +712,9 @@
     $('question-text').textContent = q.text;
     $('question-gloss').textContent = q.gloss || '';
     $('question-gloss').hidden = !q.gloss;
-    document.title = '江東区の公共施設　俯瞰と主観（' + (subj ? '主観' : '俯瞰') + '）';
+    document.title = '江東区の公共施設　俯瞰と主観（' + VIEW_TITLES[state.view] + '）';
 
-    $('subj-bar').hidden = !subj;
+    $('subj-bar').hidden = !bar;
     $('map-guide').hidden = !(subj && !state.point);
 
     // 地図の左上のボタン：俯瞰は「全体」、主観は「地点」
@@ -699,7 +761,7 @@
       .text((d) => fmt(c.get(d)))
       .attr('aria-label', (d) => c.get(d) + '件');
     // 件数が何の数かを見出しに添える（主観視点のみ）
-    $('filter-note').textContent = state.view !== 'subjective' ? ''
+    $('filter-note').textContent = state.view === 'overview' ? ''
       : '（' + SCOPE_NOTE[c.scope === 'reach' ? 'reach' : 'ward'] + '）';
     refreshPop();            // ヒントを出している最中に範囲が変わったら、中身を作り直す
   }
@@ -1405,6 +1467,354 @@
     placeMarker();
   }
 
+  // --- 町丁目の比較（3つ目の視点）---
+
+  const fmtMedian = (m) => (Number.isInteger(m) ? String(m) : m.toFixed(1));     // 中央値は、地点の数が偶数のとき .5 になることがある
+  const fmtBlockValue = (r) => fmtMedian(r.median) + '（' + r.min + '〜' + r.max + '）';
+
+  // 中央値の塗り分けの区切り（人が住む町丁目の中央値で決める）：
+  //   1段目は中央値が 1 未満（0 と 0.5）。残りの4段は、1 から最大値（maxMedian）までを4等分。最大値が 5 未満のときは 1 件刻みで、ある分の段だけ。
+  //   凡例は整数の範囲で書くので、中央値は整数部（小数 .5 は切り捨て）で段階に入れる。段階 i は整数 lo〜hi
+  function blockBins(maxMedian) {
+    const top = Math.floor(maxMedian + 1e-9);
+    const bins = [{ lo: 0, hi: 0 }];
+    if (top >= 1) {
+      if (maxMedian < BLOCK_FEW_MAX) {
+        for (let v = 1; v <= top; v++) bins.push({ lo: v, hi: v });
+      } else {
+        const n = BLOCK_LEVELS - 1;
+        const w = (maxMedian - 1) / n;
+        for (let i = 0; i < n; i++) {
+          bins.push({ lo: Math.ceil(1 + i * w - 1e-9), hi: i === n - 1 ? top : Math.ceil(1 + (i + 1) * w - 1e-9) - 1 });
+        }
+      }
+    }
+    for (const b of bins) b.label = b.lo === b.hi ? String(b.lo) : b.lo + '〜' + b.hi;
+    return bins;
+  }
+
+  // 町丁目ごとの値（いまの条件）。格子点ごとの計算が終わるまで null。
+  // 分数・絞り込み・gridReach が変わったときだけ計算し直す（blockStats は町丁目の数 155 の配列。1ミリ秒前後）。
+  // 返す値：{key, gridReach, stats, rows, orders, bins, minMedian, maxMedian, axisMax, zero, zeroNames, total, validCount, noPopCount, naCount, maskCount}
+  //   stats = KotoWalk.blockStats の結果 {n, min, median, max}（町丁目の順は blocks.geojson と同じ）
+  //   rows[i] = {i, key, name, pop, n, valid, kind, min, median, max, rank, level}
+  //     valid = 計算できる地点が1つ以上。kind = 'pop'（人が住む町丁目：人口 1 以上で valid）| 'nopop'（人口 0）| 'na'（人口 1 以上で計算できない）
+  //     rank は人が住む町丁目の中での「届く施設が多い順」の順位（同じ中央値は同じ順位）。level は塗り分けの段階（人が住む町丁目だけ）
+  //   orders.desc / orders.asc = 人が住む町丁目の並び（rows の添字。中央値の順、同じ値は blocks.geojson の順）
+  //   orders.nopop = 人口 0 の町丁目（blocks.geojson の順。並びの切り替えの影響を受けない）、orders.na = 計算できない町丁目
+  function computeBlocks() {
+    if (!data.blocks || walk.gridStatus !== 'ready' || !walk.gridReach) return null;
+    const key = state.minutes + '|' + Array.from(state.cats).sort().join(',');
+    if (blocksCache && blocksCache.gridReach === walk.gridReach && blocksCache.key === key) return blocksCache;
+
+    const feats = data.blocks.features;
+    const mask = getFacilityMask();
+    const counts = KotoWalk.countReach(walk.gridReach, mask, state.minutes * SPEED_M_PER_MIN);
+    const stats = KotoWalk.blockStats(walk.grid, walk.gridReach.ok, counts, feats.length);
+
+    const rows = feats.map((f, i) => {
+      const n = stats.n[i], pop = f.properties.pop;
+      return {
+        i, key: f.properties.key, name: f.properties.name, pop,
+        n, valid: n > 0, kind: pop < 1 ? 'nopop' : (n > 0 ? 'pop' : 'na'),
+        min: stats.min[i], median: stats.median[i], max: stats.max[i], rank: null, level: -1
+      };
+    });
+    const living = rows.filter((r) => r.kind === 'pop');
+    const desc = living.slice().sort((a, b) => b.median - a.median || a.i - b.i);
+    let prev = null, rank = 0;
+    desc.forEach((r, k) => { if (r.median !== prev) { rank = k + 1; prev = r.median; } r.rank = rank; });
+    const asc = living.slice().sort((a, b) => a.median - b.median || a.i - b.i);
+    const nopop = rows.filter((r) => r.kind === 'nopop');
+    const na = rows.filter((r) => r.kind === 'na');
+
+    const maxMedian = living.length ? d3.max(living, (r) => r.median) : 0;
+    const minMedian = living.length ? d3.min(living, (r) => r.median) : 0;
+    const bins = blockBins(maxMedian);
+    for (const r of living) {
+      const f = Math.floor(r.median + 1e-9);
+      const lv = bins.findIndex((b) => f <= b.hi);
+      r.level = lv < 0 ? bins.length - 1 : lv;
+    }
+    const zeroRows = living.filter((r) => r.median === 0);
+    const validAll = rows.filter((r) => r.valid);
+    blocksCache = {
+      key, gridReach: walk.gridReach, stats, rows,
+      orders: { desc: desc.map((r) => r.i), asc: asc.map((r) => r.i), nopop: nopop.map((r) => r.i), na: na.map((r) => r.i) },
+      bins, minMedian, maxMedian,
+      axisMax: validAll.length ? d3.max(validAll, (r) => r.max) : 0,       // 横棒の横軸は 0 から、全町丁目（人口 0 も含む）の「最大」の最大値まで
+      zero: zeroRows.length, zeroNames: zeroRows.map((r) => r.name),
+      total: rows.length, validCount: living.length, noPopCount: nopop.length, naCount: na.length,
+      maskCount: mask.reduce((a, v) => a + v, 0)
+    };
+    return blocksCache;
+  }
+
+  // いまの地点を含む町丁目の添字（なければ -1）。用意した地点・ドロップダウンで選んだときは、その町丁目
+  function currentBlockIndex() {
+    const p = state.point;
+    if (!p || !data.blocks) return -1;
+    const feats = data.blocks.features;
+    if (p.preset) {
+      const i = feats.findIndex((f) => f.properties.name === p.preset);
+      if (i >= 0) return i;
+    }
+    const key = p.lon + '|' + p.lat;
+    if (pointBlockCache.key !== key) {
+      const ll = [p.lon, p.lat];
+      pointBlockCache = { key, index: feats.findIndex((f) => d3.geoContains(f, ll)) };
+    }
+    return pointBlockCache.index;
+  }
+
+  // 地図の町丁目のツールチップ（町丁目名の下）：中央値（最小〜最大）と人口
+  function blockTooltipText(idx) {
+    const pop = '人口 ' + fmt(data.blocks.features[idx].properties.pop) + ' 人';
+    const b = computeBlocks();
+    if (!b) return pop;
+    const r = b.rows[idx];
+    if (!r.valid) return BLOCK_NA_TEXT + '\n' + pop;
+    if (r.kind === 'nopop') return '中央値 ' + fmtMedian(r.median) + ' 施設（最小 ' + r.min + '〜最大 ' + r.max + '）\n' + pop + '（順位なし）';
+    return '中央値 ' + fmtMedian(r.median) + ' 施設（最小 ' + r.min + '〜最大 ' + r.max + '）\n' + pop;
+  }
+
+  // ポインタが実際に動いた（movementX/Y が 0 でない）イベントか。ポインタが止まっていても、再描画で下の要素が変わると pointerenter が届く（そのときの movement は 0）
+  function movedBy(event) { return !!(event.movementX || event.movementY); }
+
+  // 一覧の行を、スクロールする枠の中で見える位置に動かす（center = true は枠の中央へ）。幅 800px 未満は一覧がページ全体のスクロールなので動かさない
+  function scrollRowIntoView(row, center) {
+    if (!row || narrow.matches) return;
+    const ul = $('blocks-ul');
+    if (ul.clientHeight === 0) return;
+    const u = ul.getBoundingClientRect(), r = row.getBoundingClientRect();
+    if (center) ul.scrollTop += (r.top + r.height / 2) - (u.top + u.height / 2);
+    else if (r.top < u.top) ul.scrollTop -= u.top - r.top;
+    else if (r.bottom > u.bottom) ul.scrollTop += r.bottom - u.bottom;
+  }
+
+  // 町丁目の強調：地図の縁と一覧の行を同時に。idx = null で消す。source = 'map' のときは、一覧の行が見える位置まで一覧を動かす
+  function highlightBlock(idx, source) {
+    document.querySelectorAll('#blocks-ul .block-row.is-hover').forEach((e) => e.classList.remove('is-hover'));
+    if (highlightSel) highlightSel.attr('display', 'none');
+    if (idx == null || idx < 0 || state.view !== 'blocks' || !data.blocks) return;
+    highlightSel.attr('d', path(data.blocks.features[idx])).attr('display', null);
+    const row = document.querySelector('#blocks-ul .block-row[data-index="' + idx + '"]');
+    if (row) {
+      row.classList.add('is-hover');
+      if (source === 'map') scrollRowIntoView(row, false);
+    }
+  }
+
+  // その町丁目の代表点（cx, cy）を地点にして主観視点へ（地図の面のクリックと、一覧の行のクリックで共通）
+  function selectBlock(idx) {
+    if (idx == null || idx < 0 || !data.blocks) return;
+    const p = data.blocks.features[idx].properties;
+    clearHover();
+    setPoint({ lon: p.cx, lat: p.cy, preset: p.name }, { switchToSubjective: true });
+  }
+
+  // 町丁目の比較から出るとき：塗り分け・凡例・一覧を片づける
+  function leaveBlocksView() {
+    $('blocks-list').hidden = true;
+    $('blocks-legend').hidden = true;
+    blocksListKey = null;
+    blocksListSort = null;
+    if (blocksPainted) {
+      blockSel.attr('class', 'chome');
+      blocksPainted = false;
+    }
+  }
+
+  function renderBlocksMap() {
+    layers.facilities.attr('display', 'none');
+    layers.roads.attr('display', 'none');
+    layers.roads.selectAll('*').remove();
+    roadsKey = null;
+    layers.subjective.attr('display', 'none');
+    layers.subjective.selectAll('*').remove();
+    renderMarker();       // 地点が選ばれているときは、その印とラベル
+
+    // 町丁目の面を中央値の5段階で塗り分ける（色は CSS の choro-0〜4）。計算できない町丁目は灰色（choro-na）。計算中はすべて灰色
+    const b = computeBlocks();
+    // 人口 0 の町丁目は灰色の面に斜線（is-nopop）。計算できない町丁目は灰色（choro-na）
+    blockSel.attr('class', (d, i) => {
+      if (!b) return 'chome choro-na';
+      const r = b.rows[i];
+      return r.kind === 'nopop' ? 'chome is-nopop' : (r.kind === 'pop' ? 'chome choro-' + r.level : 'chome choro-na');
+    });
+    blocksPainted = true;
+    renderBlocksLegend(b);
+  }
+
+  function renderBlocksLegend(b) {
+    const box = $('blocks-legend');
+    if (!b) { box.hidden = true; return; }
+    box.hidden = false;
+    const ul = el('ul', 'bl-items');
+    const item = (cls, text) => {
+      const li = el('li');
+      const sw = el('i', 'bl-sw ' + cls);
+      sw.setAttribute('aria-hidden', 'true');
+      li.append(sw, el('span', 'bl-text', text));
+      return li;
+    };
+    b.bins.forEach((bin, k) => ul.appendChild(item('choro-' + k, bin.label)));
+    if (b.noPopCount > 0) ul.appendChild(item('is-nopop', BLOCK_NOPOP_TEXT));
+    if (b.naCount > 0) ul.appendChild(item('choro-na', BLOCK_NA_TEXT));
+    box.replaceChildren(el('p', 'bl-title', '町丁目の中央値（施設）'), ul);
+  }
+
+  function renderBlocksPanel(entering) {
+    $('sec-note').hidden = true;
+    $('sec-circle').hidden = true;
+    $('subj-compare').hidden = true;
+    $('subj-list').hidden = true;
+    $('blocks-list').hidden = false;
+    listKey = null;
+    d3.select('#subj-minute-btns').selectAll('button')
+      .attr('aria-pressed', (d) => String(state.minutes === d));
+    $('blocks-sort-desc').setAttribute('aria-pressed', String(state.blockSort === 'desc'));
+    $('blocks-sort-asc').setAttribute('aria-pressed', String(state.blockSort === 'asc'));
+
+    const lead = '歩いて' + state.minutes + '分で届く施設（町丁目ごとの中央値）';
+    const b = computeBlocks();
+    if (walk.error) {
+      showHeadlineMessage(walk.error, 'is-error');
+    } else if (!b) {
+      showHeadline(lead, '—', '');
+    } else {
+      showHeadline(lead, b.validCount ? fmtMedian(b.minMedian) + '〜' + fmtMedian(b.maxMedian) : '—',
+        '人が住む ' + fmt(b.validCount) + ' 町丁目のうち、中央値が 0 の町は ' + fmt(b.zero));
+    }
+    renderBlocksList(b, entering);
+  }
+
+  // 町丁目の一覧：順位、町丁目名、横棒（中央値。その上に最小〜最大の線）、値「12（3〜20）」
+  function renderBlocksList(b, entering) {
+    const msg = $('blocks-msg'), ul = $('blocks-ul');
+    const say = (text, cls) => {
+      msg.textContent = text;
+      msg.className = 'subj-message' + (cls ? ' ' + cls : '');
+      msg.hidden = false;
+      ul.hidden = true;
+      blocksListKey = null;
+    };
+    if (walk.error) { say(walk.error, 'is-error'); return; }
+    if (walk.gridStatus === 'error') { say('区内全体の計算に失敗しました。', 'is-error'); return; }
+    if (!b) { say('区内全体を計算中'); return; }          // 格子点ごとの計算が終わるまで
+    if (b.maskCount === 0) { say(CATS_NONE_TEXT); return; }
+    msg.hidden = true;
+    ul.hidden = false;
+
+    const cur = currentBlockIndex();
+    const key = b.key + '|' + state.blockSort + '|' + cur;
+    if (key === blocksListKey && ul.firstChild) return;
+    const sortChanged = blocksListSort !== state.blockSort;
+    blocksListSort = state.blockSort;
+    blocksListKey = key;
+    const prevTop = ul.scrollTop;
+
+    // 列の幅：全角の文字は 1em、数字と小数点は 0.6em として、最も長いものに合わせる（行ごとの grid で、列がそろうように）
+    const width = (t) => Array.from(t).reduce((a, c) => a + (/[0-9.]/.test(c) ? 0.6 : 1), 0);
+    const nameW = d3.max(b.rows, (r) => width(r.name));
+    const shown = b.rows.filter((r) => r.kind === 'pop');
+    const valW = d3.max(b.rows.filter((r) => r.valid), (r) => width(fmtBlockValue(r))) || 1;
+    const rankW = width(String(d3.max(shown, (r) => r.rank || 0) || 0));
+    ul.style.setProperty('--br-name-w', (nameW + 0.3).toFixed(1) + 'em');
+    ul.style.setProperty('--br-val-w', (valW + 0.3).toFixed(1) + 'em');
+    ul.style.setProperty('--br-rank-w', (rankW + 0.3).toFixed(1) + 'em');
+
+    const pct = (v) => (b.axisMax > 0 ? Math.min(100, 100 * v / b.axisMax) : 0).toFixed(2) + '%';
+    const frag = document.createDocumentFragment();
+    const addGroup = (text) => {
+      const gl = el('li', 'block-group', text);
+      gl.setAttribute('role', 'presentation');
+      frag.appendChild(gl);
+    };
+    const addRow = (i) => {
+      const r = b.rows[i];
+      const li = el('li');
+      const btn = el('button', 'block-row');
+      btn.type = 'button';
+      btn.dataset.key = r.key;
+      btn.dataset.index = String(i);
+      if (!r.valid) btn.classList.add('is-na');
+      if (r.kind === 'nopop') btn.classList.add('is-nopop');
+      if (i === cur) { btn.classList.add('is-current'); btn.setAttribute('aria-current', 'true'); }
+
+      const rank = el('span', 'br-rank', r.kind === 'pop' ? String(r.rank) : '–');
+      if (r.kind === 'pop') rank.title = '人が住む町丁目の中での、届く施設が多い順の順位';
+      const name = el('span', 'br-name');
+      name.appendChild(el('span', 'br-name-text', r.name));
+      if (i === cur) name.appendChild(el('span', 'br-badge', 'いまの地点'));
+      btn.append(rank, name);
+      if (r.valid) {
+        const track = el('span', 'br-track');
+        track.setAttribute('aria-hidden', 'true');
+        const bar = el('span', 'br-bar');
+        bar.style.width = pct(r.median);
+        const range = el('span', 'br-range');
+        range.style.left = pct(r.min);
+        range.style.width = pct(r.max - r.min);
+        track.append(bar, range);
+        btn.append(track, el('span', 'br-val', fmtBlockValue(r)));
+      } else {
+        btn.append(el('span', 'br-val br-na', BLOCK_NA_TEXT));
+      }
+      li.appendChild(btn);
+      frag.appendChild(li);
+    };
+    b.orders[state.blockSort].forEach(addRow);
+    // 人が住む町丁目のあとに、人口 0 の町丁目（blocks.geojson の順。並びの切り替えの影響を受けない）、計算できない町丁目
+    if (b.orders.nopop.length) {
+      addGroup('人口 0 の町丁目（' + fmt(b.orders.nopop.length) + '）');
+      b.orders.nopop.forEach(addRow);
+    }
+    if (b.orders.na.length) {
+      addGroup('計算できない町丁目（' + fmt(b.orders.na.length) + '）');
+      b.orders.na.forEach(addRow);
+    }
+    ul.replaceChildren(frag);
+
+    // スクロール：この視点に入ったとき・並びを切り替えたときは、いまの地点の行を枠の中央へ（地点がなければ先頭へ）。
+    // ほかの条件が変わったときは、スクロール位置を保ち、いまの地点の行が枠の外に出ていたら見える位置まで動かす
+    const row = cur >= 0 ? ul.querySelector('.block-row.is-current') : null;
+    if (entering || sortChanged) {
+      ul.scrollTop = 0;
+      if (row) scrollRowIntoView(row, true);
+    } else {
+      ul.scrollTop = prevTop;
+      if (row) scrollRowIntoView(row, false);
+    }
+  }
+
+  function buildBlocksControls() {
+    $('blocks-sort-desc').addEventListener('click', () => setState({ blockSort: 'desc' }));
+    $('blocks-sort-asc').addEventListener('click', () => setState({ blockSort: 'asc' }));
+    const ul = $('blocks-ul');
+    const rowOf = (ev) => (ev.target.closest ? ev.target.closest('.block-row') : null);
+    ul.addEventListener('click', (ev) => {
+      const row = rowOf(ev);
+      if (row) selectBlock(+row.dataset.index);
+    });
+    // 行にカーソルを重ねる・フォーカスすると、地図の同じ町丁目を強調する
+    ul.addEventListener('mouseover', (ev) => {
+      const row = rowOf(ev);
+      if (row && !row.classList.contains('is-hover')) highlightBlock(+row.dataset.index, 'list');
+    });
+    ul.addEventListener('mouseout', (ev) => {
+      const row = rowOf(ev);
+      if (row && !row.contains(ev.relatedTarget)) highlightBlock(null);
+    });
+    ul.addEventListener('focusin', (ev) => {
+      const row = rowOf(ev);
+      if (row) highlightBlock(+row.dataset.index, 'list');
+    });
+    ul.addEventListener('focusout', (ev) => {
+      if (rowOf(ev)) highlightBlock(null);
+    });
+  }
+
   // ---------- 7. 入力 ----------
 
   function buildFilter() {
@@ -1538,6 +1948,7 @@
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (event.key === '1') setView('overview');
       else if (event.key === '2') setView('subjective');
+      else if (event.key === '3') setView('blocks');
       else if (!event.repeat && (event.key === 'l' || event.key === 'L' || event.code === 'KeyL')) setState({ labels: !state.labels });
     });
 
@@ -1545,6 +1956,12 @@
     // 施設の点のクリックは、点の側で止める（地点は動かさない）
     svg.on('click', (event) => {
       if (event.defaultPrevented) return;
+      if (state.view === 'blocks') {
+        // 町丁目の比較：クリックした町丁目の代表点の主観視点へ。どの町丁目にも入らない場所では何もしない
+        const hit = event.target && event.target.closest ? event.target.closest('path.chome') : null;
+        if (hit && hit.__data__) selectBlock(blockIndexByKey.get(hit.__data__.properties.key));
+        return;
+      }
       const [x, y] = d3.pointer(event, gZoom.node());
       const ll = projection.invert([x, y]);
       if (!ll || !isFinite(ll[0]) || !isFinite(ll[1])) return;
@@ -1579,6 +1996,7 @@
       buildMap();
       buildFilter();
       buildSubjectiveControls();
+      buildBlocksControls();
       layout();
       loaded = true;
       drawGeometry();
@@ -1596,6 +2014,8 @@
   // 外から使う入口（確認スクリプトなど）
   window.KotoApp = {
     state, data, layers, setState, render, setPoint, getFacilityMask, walk, computeSubjective,
+    computeBlocks,
+    blockStats: () => { const b = computeBlocks(); return b ? b.stats : null; },    // いまの条件での町丁目ごとの {n, min, median, max}（計算前は null）
     getProjection: () => projection,
     getK: () => transform.k,
     getTransform: () => transform,

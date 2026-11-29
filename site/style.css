@@ -45,6 +45,17 @@
   --area-equal: #62b784;
   --area-above: #cfe6d9;
 
+  /* 町丁目の比較：中央値の5段階（白に近い薄い緑 → 濃い緑。施設＝データの緑）と、計算できない町丁目の灰色 */
+  --choro-0: #e4f3ea;
+  --choro-1: #bfe0cd;
+  --choro-2: #84c4a0;
+  --choro-3: #44a06b;
+  --choro-4: #1b6b3c;
+  --choro-na: #e3e3df;
+  --nopop-bg: #e9e9e5;       /* 人口 0 の町丁目：灰色の面と斜線 */
+  --nopop-line: #a4a49c;
+  --current-bg: #e6edf7;           /* 一覧の「いまの地点」の行の地（青 = 選んだ地点の側） */
+
   /* 選んだ地点と直線距離の円 */
   --marker: #1d3557;
 
@@ -232,6 +243,11 @@ kbd {
 .bar-hint { color: var(--ink-3); font-size: 16px; }
 .bar-hint .nb { white-space: nowrap; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */
 
+/* 町丁目の比較：操作の帯は徒歩の分数だけ（地点のボタン・町丁目のドロップダウン・「地図をクリックしても選べます」・年代の注は出さない） */
+body[data-view="blocks"] .bar-points,
+body[data-view="blocks"] .bar-click,
+body[data-view="blocks"] .nb-age { display: none; }
+
 .presets, .minutes { display: flex; flex-wrap: wrap; gap: 6px; }
 .presets { flex: 1 1 0; min-width: 0; }
 
@@ -341,6 +357,58 @@ kbd {
   stroke-width: 0.8;
 }
 .chome.is-hover { fill: var(--land-block-hover); }
+/* 人口 0 の町丁目（町丁目の比較）：灰色の面に斜線（パターンは app.js が #hatch-nopop として作る） */
+.hatch-bg { fill: var(--nopop-bg); }
+.hatch-line { stroke: var(--nopop-line); stroke-width: 1.6; }
+
+/* 町丁目の比較：中央値の段階で塗り分ける（段階の色は :root の --choro-N。凡例の見本と一覧の外でも同じ class） */
+.choro-0 { --choro: var(--choro-0); }
+.choro-1 { --choro: var(--choro-1); }
+.choro-2 { --choro: var(--choro-2); }
+.choro-3 { --choro: var(--choro-3); }
+.choro-4 { --choro: var(--choro-4); }
+.choro-na { --choro: var(--choro-na); }
+.chome[class*="choro-"] { fill: var(--choro); }
+.chome.is-nopop { fill: url(#hatch-nopop); }
+/* カーソルを重ねた町丁目（と、一覧で重ねた行の町丁目）の縁 */
+.block-highlight {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#layer-highlight { pointer-events: none; }
+
+/* 町丁目の比較の凡例（地図の左下。14px 以上） */
+.blocks-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2;
+  padding: 6px 12px 8px;
+  background: var(--overlay-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--ink);
+  pointer-events: none;
+}
+.bl-title { margin: 0 0 3px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+.bl-items { list-style: none; margin: 0; padding: 0; }
+.bl-items li { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
+.bl-sw {
+  flex: 0 0 auto;
+  width: 22px; height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--line-strong);
+  background: var(--choro);
+}
+.bl-sw.is-nopop {
+  background: repeating-linear-gradient(45deg, var(--nopop-bg) 0 3px, var(--nopop-line) 3px 4.5px);
+}
+.bl-text { white-space: nowrap; }
 
 .facility {
   fill: var(--green);
@@ -631,8 +699,8 @@ kbd {
 .cat[aria-pressed="false"] .count { font-weight: 500; }
 
 /* 主観視点：件数つきの小さなボタンを折り返して並べる（3〜4行） */
-body[data-view="subjective"] .filter-list { display: flex; flex-wrap: wrap; gap: 5px 6px; }
-body[data-view="subjective"] .cat {
+body:is([data-view="subjective"], [data-view="blocks"]) .filter-list { display: flex; flex-wrap: wrap; gap: 5px 6px; }
+body:is([data-view="subjective"], [data-view="blocks"]) .cat {
   width: auto;
   display: inline-flex;
   align-items: center;
@@ -644,15 +712,15 @@ body[data-view="subjective"] .cat {
   background: var(--bg);
   white-space: nowrap;
 }
-body[data-view="subjective"] .cat:hover { background: var(--hover-bg); }
-body[data-view="subjective"] .cat .track { display: none; }
-body[data-view="subjective"] .cat .swatch { display: none; }
-body[data-view="subjective"] .cat[aria-pressed="true"] {
+body:is([data-view="subjective"], [data-view="blocks"]) .cat:hover { background: var(--hover-bg); }
+body:is([data-view="subjective"], [data-view="blocks"]) .cat .track { display: none; }
+body:is([data-view="subjective"], [data-view="blocks"]) .cat .swatch { display: none; }
+body:is([data-view="subjective"], [data-view="blocks"]) .cat[aria-pressed="true"] {
   background: var(--green-soft);
   border-color: var(--green-text);
   color: var(--ink);
 }
-body[data-view="subjective"] .cat[aria-pressed="false"] { color: var(--ink-3); }
+body:is([data-view="subjective"], [data-view="blocks"]) .cat[aria-pressed="false"] { color: var(--ink-3); }
 /* その地点から届く施設が 0 件の大区分：破線の枠で控えめにする（押して選択を切り替えることはできる） */
 body[data-view="subjective"] .cat.is-zero {
   border-style: dashed;
@@ -773,6 +841,102 @@ body[data-view="subjective"] .cat.is-zero {
 .rl-min { font-weight: 700; text-align: right; color: var(--green-text); }
 .rl-name { overflow-wrap: anywhere; }
 
+/* ---------- 町丁目の比較のパネル ---------- */
+
+/* 見出しのリード「歩いて10分で届く施設（町丁目ごとの中央値）」は、ほかの視点より長い。
+   パネルの幅に収まる大きさ（16〜20px）にして、1行のまま、数字の位置を変えない（行の高さは固定） */
+body[data-view="blocks"] .lead {
+  font-size: clamp(16px, calc((max(360px, 100vw / 3) - 48px) / 22), 20px);
+  line-height: 26px;
+  min-height: 26px;
+}
+
+.blist-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; flex: 0 0 auto; }
+.sortbtns { display: flex; gap: 6px; }
+.sortbtns button {
+  appearance: none;
+  background: var(--bg);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 0 12px;
+  min-height: 34px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.sortbtns button:hover { background: var(--hover-bg); }
+.sortbtns button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.sortbtns button[aria-pressed="true"]:hover { background: var(--ink-2); }
+.blist-note { margin: 2px 0 4px; flex: 0 0 auto; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+.sec-blocks .subj-message { padding: 6px 0 2px; }
+
+.blocks-ul {
+  flex: 1 1 0;
+  min-height: 96px;            /* 3 行分 */
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.blocks-ul li + li { border-top: 1px solid var(--line-soft); }
+/* 一覧の小見出し「人口 0 の町丁目（11）」 */
+.blocks-ul li.block-group {
+  padding: 6px 12px;
+  background: var(--line-soft);
+  border-top: 1px solid var(--line);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+.block-row {
+  appearance: none;
+  width: 100%;
+  display: grid;
+  /* 順位 | 町丁目名 | 横棒 | 値。列の幅は app.js が一覧ごとに決める（最も長いものに合わせる） */
+  grid-template-columns: var(--br-rank-w, 2em) var(--br-name-w, 7em) minmax(30px, 1fr) var(--br-val-w, 6em);
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-left: 4px solid transparent;
+  background: transparent;
+  text-align: left;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.block-row:hover, .block-row.is-hover { background: var(--hover-bg); }
+.block-row:focus-visible { outline-offset: -3px; }
+.br-rank { text-align: right; color: var(--ink-3); }
+.br-name { display: flex; flex-direction: column; align-items: flex-start; }
+.br-name-text { white-space: nowrap; }
+.br-val { text-align: right; white-space: nowrap; font-weight: 700; }
+.br-val.br-na { grid-column: 3 / -1; text-align: left; font-weight: 500; color: var(--ink-3); }
+.block-row.is-na .br-name-text { color: var(--ink-3); }
+/* 横棒：中央値（0 から全町丁目の最大値までの横軸）。その上に最小〜最大の細い線 */
+.br-track { position: relative; display: block; height: 16px; background: var(--line-soft); border-radius: 2px; }
+.br-bar { position: absolute; left: 0; top: 2px; bottom: 2px; background: var(--green); border-radius: 0 2px 2px 0; min-width: 0; }
+.br-range { position: absolute; top: 3px; bottom: 3px; border-left: 2px solid var(--green-edge); border-right: 2px solid var(--green-edge); }
+.br-range::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--green-edge); }
+/* いまの地点（青 = 選んだ地点の側） */
+.block-row.is-current {
+  background: var(--current-bg);
+  border-left-color: var(--marker);
+}
+.block-row.is-current .br-name-text { font-weight: 700; }
+.br-badge {
+  margin-top: 1px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--marker);
+  color: var(--on-ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
 /* ヒント：大区分のボタンの小区分と件数、一覧で省略された名前の全体。位置は app.js が決める（position: fixed） */
 .pop {
   position: fixed;
@@ -801,8 +965,14 @@ body[data-view="subjective"] .cat.is-zero {
   /* 届く施設の一覧は1件1行。収まらない名前は末尾を「…」で省略する（カーソルを重ねると全体を #pop に出す）。幅 800px 未満では折り返す */
   .rl-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
   .filter-all button, .basis button, .ages button { min-height: 32px; }
-  body[data-view="subjective"] .cat { min-height: 32px; }
-  body[data-view="subjective"] .filter-list { gap: 4px 6px; }
+  body:is([data-view="subjective"], [data-view="blocks"]) .cat { min-height: 32px; }
+  body:is([data-view="subjective"], [data-view="blocks"]) .filter-list { gap: 4px 6px; }
+}
+
+/* 切り替えのボタンが3つになったぶん、幅 1600px 未満では詰めて、上段（タイトル・切り替え・問い）が1行に収まる幅を保つ */
+@media (min-width: 800px) and (max-width: 1599px) {
+  .top { gap: 8px 20px; }
+  .switch button { padding: 6px 12px 6px 14px; gap: 6px; }
 }
 
 /* ---------- 狭い画面（幅 800px 未満）：縦に積む ----------
@@ -815,7 +985,7 @@ body[data-view="subjective"] .cat.is-zero {
   .top { padding: 8px 14px; gap: 6px 12px; }
   .top h1 { font-size: 20px; flex: 1 1 100%; }
   .switch { flex: 1 1 auto; }
-  .switch button { flex: 1 1 0; justify-content: center; padding: 4px 12px; font-size: 17px; }
+  .switch button { flex: 1 1 auto; justify-content: center; padding: 4px 10px; font-size: 16px; white-space: nowrap; }
   kbd { display: none; }
   .question { flex: 1 1 100%; font-size: 16px; gap: 8px; }
 
@@ -841,6 +1011,17 @@ body[data-view="subjective"] .cat.is-zero {
   .cat { min-height: 40px; grid-template-columns: 18px 5.8em minmax(0, 1fr) 2.6em; gap: 6px; }
   .sec-list { display: block; min-height: 0; }
   .reach-list { overflow: visible; }
+  .blocks-ul { overflow: visible; min-height: 0; }
+  /* 幅が狭いので、1行目に 順位・町丁目名・値、2行目に横棒 */
+  .block-row { grid-template-columns: var(--br-rank-w, 2em) minmax(0, 1fr) auto; row-gap: 2px; padding: 5px 8px; }
+  .block-row .br-rank { grid-area: 1 / 1; }
+  .block-row .br-name { grid-area: 1 / 2; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .block-row .br-val { grid-area: 1 / 3; }
+  .block-row .br-val.br-na { grid-area: 1 / 3; }
+  .block-row .br-track { grid-area: 2 / 2 / 3 / 4; }
+  body[data-view="blocks"] .lead { font-size: clamp(16px, calc((100vw - 28px) / 22), 18px); line-height: 23.4px; min-height: 23.4px; }
+  .blocks-legend { left: 8px; bottom: 8px; padding: 4px 8px 6px; }
+  .bl-items { display: grid; grid-template-columns: auto auto; gap: 0 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

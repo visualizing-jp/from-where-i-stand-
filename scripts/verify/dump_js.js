@@ -5,6 +5,8 @@
  *           buildGrid / gridReach / countReach / shareBelow / weightsFor（と distM、円の判定用）
  * 年代別（8〜11）: weightsFor(grid, gridReach.ok, 町丁目ごとの age の値)、weightsFor に pop を渡した結果、
  *           大区分「子育て」だけの施設マスクで countReach、shareBelow に年代別の重みを渡す
+ * 町丁目ごと（12）: KotoWalk.blockStats(grid, gridReach.ok, countReach(…), 町丁目の数) を、全大区分・5/10/15分と
+ *           大区分「子育て」だけ・10分の4通りで書き出す（NaN は JSON では null になる）
  * 使い方: node scripts/verify/dump_js.js [出力パス]
  */
 'use strict';
@@ -189,6 +191,20 @@ for (const o of origins) {
   }
 }
 
+// ---- 12: 町丁目ごとの集計（blockStats） ----
+const nBlocks = blocks.features.length;
+const bsConds = MINUTES.map((m) => ({ key: 'all_' + m, cat: 'all', minutes: m, c: Int32Array.from(counts[String(m)]) }))
+  .concat([{ key: CHILDCARE_CAT + '_10', cat: CHILDCARE_CAT, minutes: 10, c: Int32Array.from(ccCounts['10']) }]);
+const blockStatsOut = { names: blocks.features.map((f) => f.properties.name), conditions: {} };
+for (const cd of bsConds) {
+  // 公開関数どおり、countReach の結果をそのまま渡す（counts を配列に写した値ではなく、毎回 countReach を呼び直す）
+  const fm = cd.cat === 'all' ? mask : ccMask;
+  const cr = KW.countReach(gr, fm, cd.minutes * SPEED);
+  const bs = KW.blockStats(grid, gr.ok, cr, nBlocks);
+  blockStatsOut.conditions[cd.key] = { cat: cd.cat, minutes: cd.minutes,
+    n: Array.from(bs.n), min: Array.from(bs.min, finiteOrNull), median: Array.from(bs.median, finiteOrNull), max: Array.from(bs.max, finiteOrNull) };
+}
+
 const out = {
   impl: 'js',
   constants: { M_PER_DEG_LON: KW.M_PER_DEG_LON, M_PER_DEG_LAT: KW.M_PER_DEG_LAT, SPEED },
@@ -204,6 +220,7 @@ const out = {
   age: { weights: Object.fromEntries(AGE_KEYS.map((k) => [k, Array.from(ageW[k])])), weight_sum: ageWSum, block_sum: ageBlockSum,
     pop_weights: Array.from(popW), pop_weight_sum: sumOf(popW), synthetic, share: shareAge,
     childcare: { n_facilities: ccIds.size, counts: ccCounts, share: shareCc } },
+  block_stats: blockStatsOut,
 };
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify(out));
