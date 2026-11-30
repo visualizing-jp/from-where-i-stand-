@@ -15,7 +15,11 @@
  *
  * 画面仕様 v0.2（notes/ui-spec.md）に合わせた構成：
  *   - 見出しの数字は #sec-headline の1か所だけ。俯瞰も主観も同じ要素に書く（同じ位置・同じ大きさ）。
- *   - パネルの順は 見出しの数字 → #sec-circle → #subj-compare → #sec-filter → #subj-list。
+ *   - パネルの整理（notes/ui-spec.md「パネルの整理」）：主観視点は 見出しの数字と円との比較（#sec-headline の中の #sec-circle）→ タブ #panel-tabs（届く施設｜区内全体との比較。state.panelTab）
+ *     → 選んでいるタブの中身（#ppanel-reach：絞り込みと一覧、#ppanel-compare：「対象：…」の行と比較）。地図の記号の凡例は地図の左下（#subj-legend）。
+ *     地点が未選択・歩ける道がないとき（subjectiveMessage）は、見出しの位置の案内だけを出し、タブは出さない（絞り込みはパネル直下に残る）。
+ *     町丁目の比較は 見出しの数字 → 絞り込み（折りたたみ #blocks-filter）→ 町丁目の一覧（読み方の1行と、折りたたみ #blocks-notes）。
+ *     #sec-filter は1つだけで、placeFilter() が視点に合わせて置き場所を変える（俯瞰：パネル直下、主観：#ppanel-reach の先頭、町丁目の比較：#blocks-filter の中）。
  *   - 絞り込みのボタンは1組だけ。俯瞰は横棒つき、主観は小さなボタンの折り返し（CSS が body[data-view] で切り替える）。
  *   - 計算の入口は window.KotoApp（末尾）。getFacilityMask()は絞り込み後の 0/1 の Uint8Array。
  *   - 区内全体との比較は、基準（state.basis：人口 | 面積）と、人口基準のときの年代（state.age：全年齢 | 15歳未満 | 15〜64歳 | 65歳以上 | 75歳以上）で重みを決める。
@@ -117,6 +121,12 @@
   const CHART_NOPOP_TEXT = '人口 0';
   const CHART_HERE_PREFIX = 'いまの地点：';
   const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
+  // 主観視点のタブ（パネルの整理）。順は左から右。矢印キーで隣へ移る
+  const PANEL_TABS = ['reach', 'compare'];
+  const TARGET_NAMES_MAX = 3;        // 「対象：…」の行に書く大区分の名前の数（4つ以上のときは、3つまで書いて「ほか」）
+  const LEGEND_ITEMS = [             // 地図の左下の凡例（主観視点）。CSS の .key-〜 が記号の見た目
+    ['key-reached', '歩いて届く'], ['key-hollow', '円の中だが届かない'], ['key-road', '歩いて届く道'], ['key-circle', '直線距離の円']
+  ];
 
   // 地名（地図の上の文字）
   const PLACE_FONT_PX = 14;      // 画面上の文字の大きさ。地図を拡大・縮小しても変えない
@@ -139,6 +149,7 @@
     view: 'overview',      // 'overview'（俯瞰）| 'subjective'（主観）| 'blocks'（町丁目の比較。切り替えの外、上段の右端のボタン #btn-blocks から入る）
     blocksFrom: 'overview', // 町丁目の比較に入る前の視点（'overview' | 'subjective'）。#btn-blocks と 3 キーをもう一度押すと、ここへ戻る
     blockSort: 'desc',     // 町丁目の比較の一覧の並び：'desc'（多い順）| 'asc'（少ない順）
+    panelTab: 'reach',     // 主観視点のパネルのタブ：'reach'（届く施設。既定）| 'compare'（区内全体との比較）。地点・分数・視点を変えても保つ
     blockDisplay: 'map',   // 町丁目の比較で、地図の場所に出すもの：'map'（地図）| 'chart'（チャート）。町丁目の比較を出入りしても保つ（俯瞰・主観では常に地図）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
     minutes: 10,           // 徒歩の分数（5 | 10 | 15）
@@ -505,7 +516,9 @@
   // 地図の上に重なるボタン（左上の「＋」「－」など）の矩形。地名がボタンの下に隠れないようにする
   function measureUiRects() {
     const m = mapEl.getBoundingClientRect();
-    placeUiRects = Array.from(mapEl.querySelectorAll('.zoom-ctl button')).map((b) => {
+    // 主観視点の凡例（地図の左下に重ねているとき）も、地名が下に隠れないよう数える。地図の下に置いているときは、地図の外なので数えない
+    const boxes = Array.from(mapEl.querySelectorAll('.zoom-ctl button, .subj-legend:not([hidden])'));
+    placeUiRects = boxes.map((b) => {
       const r = b.getBoundingClientRect();
       return { x0: r.left - m.left - 4, y0: r.top - m.top - 4, x1: r.right - m.left + 4, y1: r.bottom - m.top + 4 };
     });
@@ -668,6 +681,8 @@
     mapEl.classList.toggle('is-chart', chartOn);
     if (state.view !== 'blocks') leaveBlocksView();
     else prepareBlocksLegend();
+    prepareSubjLegend();     // 主観視点の凡例（地図の左下。幅 800px 未満は地図の下）。地図の場所の大きさを測る前に
+    placeFilter();
     syncLayout();            // 操作の帯の出入りで地図の大きさが変わったら、投影を作り直す
     if (!chartOn) measureUiRects();      // チャートのあいだは地図のボタンが隠れて大きさが 0 なので、地図に戻ったときに測り直す
     renderFilter();
@@ -915,9 +930,7 @@
   function renderOverviewPanel() {
     showHeadline('表示している施設', fmt(visibleCount()),
       '全 ' + fmt(data.facilities.length) + ' 件のうち、選んだ大区分の施設');
-    $('sec-circle').hidden = true;
-    $('subj-compare').hidden = true;
-    $('subj-list').hidden = true;
+    hideSubjectiveParts();
     listKey = null;
     $('sec-note').hidden = false;
     $('overview-note').textContent = state.point
@@ -1063,8 +1076,30 @@
     applyTransform();     // 点の大きさを、いまの拡大率に合わせる
   }
 
+  // 主観視点で、数字の代わりに見出しの位置へ出す案内（地点が未選択、読み込み中、失敗、歩ける道がない）。なければ null（タブを出す）
+  function subjectiveMessage(s) {
+    if (walk.error) return [walk.error, 'is-error'];
+    if (!state.point) return ['地図をクリックするか、上の地点を選んでください', ''];
+    if (!walk.graph) return ['歩ける道のデータを読み込み中', ''];
+    if (s && s.noRoad) return [NO_ROAD_TEXT, 'is-warn'];
+    return null;
+  }
+
+  // 主観視点のパネルの部品（円との比較・タブ・タブの中身）を隠す。俯瞰視点と町丁目の比較のとき、主観視点で案内だけを出すとき
+  function hideSubjectiveParts() {
+    $('sec-circle').hidden = true;
+    $('panel-tabs').hidden = true;
+    $('ppanel-reach').hidden = true;
+    $('ppanel-compare').hidden = true;
+    $('subj-compare').hidden = true;
+    $('subj-list').hidden = true;
+    $('blocks-filter').hidden = true;
+    $('sec-headline').classList.remove('has-rule');
+  }
+
   function renderSubjectivePanel() {
     $('sec-note').hidden = true;
+    $('blocks-filter').hidden = true;
 
     d3.select('#subj-presets').selectAll('button')
       .attr('aria-pressed', (d) => String(!!state.point && state.point.preset === d.name));
@@ -1072,28 +1107,91 @@
       .attr('aria-pressed', (d) => String(state.minutes === d));
     syncBlockSelect();
 
-    const circle = $('sec-circle'), compare = $('subj-compare'), list = $('subj-list');
     const s = computeSubjective();
-    let msg = null;
-    if (walk.error) msg = [walk.error, 'is-error'];
-    else if (!state.point) msg = ['地図をクリックするか、上の地点を選んでください', ''];
-    else if (!walk.graph) msg = ['歩ける道のデータを読み込み中', ''];
-    else if (s.noRoad) msg = [NO_ROAD_TEXT, 'is-warn'];
+    const msg = subjectiveMessage(s);
     if (msg) {
       showHeadlineMessage(msg[0], msg[1]);
-      circle.hidden = true; compare.hidden = true; list.hidden = true;
+      hideSubjectiveParts();      // 見出しの位置の案内だけ（タブも円との比較も出さない）。絞り込みは、地図に全施設を薄く出すときにも使うので、パネル直下に残す（placeFilter）
+      $('sec-headline').classList.add('has-rule');
       listKey = null;
       return;
     }
 
     const sm = summarize(s);
     showHeadline('歩いて' + state.minutes + '分で届く施設', fmt(sm.reached.length), '');
-    renderCircle(circle, s, sm);
-    renderCompare(compare, s, sm);
-    renderList(list, s, sm);
+    renderCircle($('sec-circle'), s, sm);
+
+    // タブ（状態は state.panelTab）と、選んでいるタブの中身だけを描く（隠れている側は、タブを切り替えたときに描く）
+    $('sec-headline').classList.add('has-rule');
+    $('panel-tabs').hidden = false;
+    for (const key of PANEL_TABS) {
+      const on = state.panelTab === key;
+      const tab = $('ptab-' + key);
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+      $('ppanel-' + key).hidden = !on;
+    }
+    if (state.panelTab === 'compare') {
+      $('subj-list').hidden = true;
+      renderCompareTarget();
+      renderCompare($('subj-compare'), s, sm);
+    } else {
+      $('subj-compare').hidden = true;
+      renderList($('subj-list'), s, sm);
+    }
   }
 
-  // 円との比較：直線距離の円の中の施設数と、道沿いでは届かない施設数。その下に凡例
+  // 「区内全体との比較」のタブの先頭：数える対象の大区分を1行で（絞り込みは別のタブにあるので、条件が見えなくならないようにする）
+  //   すべて：「対象：13 大区分すべて」／3つまで：「対象：13 大区分のうち 3（公園・河川、教育、福祉）」／4つ以上：名前を3つまで書いて「ほか」／0：「対象：13 大区分のうち 0」
+  function targetText() {
+    const total = data.catList.length;
+    const chosen = data.catList.filter((c) => state.cats.has(c.name)).map((c) => c.name);   // ボタンと同じ並び（件数の多い順）
+    if (chosen.length === total) return '対象：' + total + ' 大区分すべて';
+    let t = '対象：' + total + ' 大区分のうち ' + chosen.length;
+    if (chosen.length > 0) {
+      t += '（' + chosen.slice(0, TARGET_NAMES_MAX).join('、') + (chosen.length > TARGET_NAMES_MAX ? 'ほか' : '') + '）';
+    }
+    return t;
+  }
+
+  function renderCompareTarget() {
+    $('compare-target').textContent = targetText();
+  }
+
+  // 地図の左下の凡例（主観視点：歩いて届く／円の中だが届かない／歩いて届く道／直線距離の円）。地点が選ばれていて、歩ける道があるときだけ
+  function prepareSubjLegend() {
+    const box = $('subj-legend');
+    const s = state.view === 'subjective' ? computeSubjective() : null;
+    const show = !!s && !s.noRoad && !walk.error;
+    if (show && !box.firstChild) {
+      const ul = el('ul', 'bl-items');
+      for (const [cls, text] of LEGEND_ITEMS) {
+        const li = el('li', 'legend-item');
+        li.append(el('span', 'key ' + cls), el('span', 'bl-text', text));
+        ul.appendChild(li);
+      }
+      box.replaceChildren(el('p', 'bl-title', '地図の記号'), ul);
+    }
+    box.hidden = !show;
+    placeLegend(box);
+  }
+
+  // #sec-filter の置き場所：俯瞰は #sec-note の前（パネル直下）、主観はタブを出しているとき #ppanel-reach の先頭（案内だけのときはパネル直下）、町丁目の比較は #blocks-filter の中
+  function placeFilter() {
+    const sec = $('sec-filter');
+    if (state.view === 'subjective' && !subjectiveMessage(computeSubjective())) {
+      const host = $('ppanel-reach');
+      if (sec.parentNode !== host) host.insertBefore(sec, host.firstChild);
+    } else if (state.view === 'blocks') {
+      const host = $('blocks-filter-body');
+      if (sec.parentNode !== host) host.appendChild(sec);
+    } else {
+      const panel = $('panel');
+      if (sec.parentNode !== panel) panel.insertBefore(sec, $('sec-note'));
+    }
+  }
+
+  // 円との比較：直線距離の円の中の施設数と、道沿いでは届かない施設数（見出しの数字の下の1文）
   function renderCircle(slot, s, sm) {
     slot.hidden = false;
     const p = el('p', 'circle-line');
@@ -1108,15 +1206,7 @@
       p.append('。すべて、道沿いでも' + state.minutes + '分で届く');
     }
 
-    const legend = el('p', 'legend');
-    const item = (keyCls, text) => {
-      const k = el('span', 'legend-item');
-      k.appendChild(el('span', 'key ' + keyCls));
-      k.append(text);
-      return k;
-    };
-    legend.append(item('key-reached', '歩いて届く'), item('key-hollow', '円の中だが届かない'), item('key-road', '歩いて届く道'), item('key-circle', '直線距離の円'));
-    slot.replaceChildren(p, legend);
+    slot.replaceChildren(p);        // 地図の記号の凡例は、パネルではなく地図の左下（prepareSubjLegend）
   }
 
   // 届く施設の一覧：歩く分数の短い順
@@ -1163,8 +1253,7 @@
     slot.hidden = true;
     slot.replaceChildren();
 
-    const head = el('div', 'compare-head');
-    head.appendChild(el('h2', null, '区内全体との比較'));
+    const head = el('div', 'compare-head');       // 見出しの代わりにタブ「区内全体との比較」がある。基準のボタンだけ置く
     const grp = el('div', 'basis');
     grp.id = 'compare-basis';
     grp.setAttribute('role', 'group');
@@ -1226,7 +1315,7 @@
     // 欄の幅が変わったら、図を描き直す（フォントの大きさを保つため、図の座標は実際の幅で作る）
     if (window.ResizeObserver) {
       new ResizeObserver(() => {
-        if (!loaded || state.view !== 'subjective' || slot.hidden) return;
+        if (!loaded || state.view !== 'subjective' || state.panelTab !== 'compare' || slot.hidden) return;
         const w = Math.round(slot.clientWidth);
         if (w > 0 && Math.abs(w - compareWidth) > 1) render();
       }).observe(slot);
@@ -1634,6 +1723,7 @@
   // 町丁目の比較から出るとき：塗り分け・凡例・一覧を片づける
   function leaveBlocksView() {
     $('blocks-list').hidden = true;
+    $('blocks-filter').hidden = true;
     $('blocks-legend').hidden = true;
     removeBlocksChart();
     $('blocks-chart-msg').hidden = true;
@@ -1675,10 +1765,10 @@
     renderBlocksLegend(!b || b.maskCount === 0 ? null : b);
   }
 
-  // 凡例の置き場所：幅 800px 以上の地図は、地図の左下に重ねる。幅 800px 未満の地図と、チャート（幅によらず）は、図に重ねず、その下（出典の上）に横に並べる
-  function placeBlocksLegend() {
-    const box = $('blocks-legend'), map = $('map');
-    const below = narrow.matches || (state.view === 'blocks' && state.blockDisplay === 'chart');
+  // 凡例の置き場所：幅 800px 以上の地図は、地図の左下に重ねる。幅 800px 未満の地図と、町丁目の比較のチャート（幅によらず）は、図に重ねず、その下（出典の上）に横に並べる
+  function placeLegend(box) {
+    const map = $('map');
+    const below = narrow.matches || (box.id === 'blocks-legend' && state.view === 'blocks' && state.blockDisplay === 'chart');
     box.classList.toggle('is-below', below);
     if (below) {
       if (box.parentNode !== map.parentNode) map.parentNode.insertBefore(box, $('source'));
@@ -1686,10 +1776,11 @@
       map.insertBefore(box, $('map-status'));
     }
   }
+  function placeBlocksLegend() { placeLegend($('blocks-legend')); placeLegend($('subj-legend')); }
 
   function renderBlocksLegend(b) {
     const box = $('blocks-legend');
-    placeBlocksLegend();
+    placeLegend(box);
     if (!b) { box.hidden = true; return; }
     box.hidden = false;
     const ul = el('ul', 'bl-items');
@@ -1708,10 +1799,13 @@
 
   function renderBlocksPanel(entering) {
     $('sec-note').hidden = true;
-    $('sec-circle').hidden = true;
-    $('subj-compare').hidden = true;
-    $('subj-list').hidden = true;
+    hideSubjectiveParts();
     $('blocks-list').hidden = false;
+    $('blocks-filter').hidden = false;
+    $('sec-headline').classList.add('has-rule');
+    // 絞り込みの折りたたみの見出し行：「施設の大区分：すべて（13）」「施設の大区分：13 のうち 3 を選択」。開閉の状態は DOM（open）が持つので、視点を出入りしても保つ
+    const nCat = state.cats.size, nAll = data.catList.length;
+    $('blocks-filter-summary').textContent = '施設の大区分：' + (nCat === nAll ? 'すべて（' + nAll + '）' : nAll + ' のうち ' + nCat + ' を選択');
     listKey = null;
     d3.select('#subj-minute-btns').selectAll('button')
       .attr('aria-pressed', (d) => String(state.minutes === d));
@@ -2302,6 +2396,23 @@
   function bindInputs() {
     document.querySelectorAll('.switch button, .aux-view').forEach((b) => {
       b.addEventListener('click', () => setView(b.dataset.view));
+    });
+
+    // タブ：クリックで切り替え。左右の矢印キー（と Home・End）で隣のタブへ移り、そのタブを選ぶ（フォーカスも移す）
+    for (const key of PANEL_TABS) {
+      $('ptab-' + key).addEventListener('click', () => { if (state.panelTab !== key) setState({ panelTab: key }); });
+    }
+    $('panel-tabs').addEventListener('keydown', (event) => {
+      const i = PANEL_TABS.indexOf(state.panelTab);
+      let j = -1;
+      if (event.key === 'ArrowRight') j = (i + 1) % PANEL_TABS.length;
+      else if (event.key === 'ArrowLeft') j = (i - 1 + PANEL_TABS.length) % PANEL_TABS.length;
+      else if (event.key === 'Home') j = 0;
+      else if (event.key === 'End') j = PANEL_TABS.length - 1;
+      if (j < 0) return;
+      event.preventDefault();
+      if (j !== i) setState({ panelTab: PANEL_TABS[j] });
+      $('ptab-' + PANEL_TABS[j]).focus();
     });
 
     $('cat-all').addEventListener('click', () => setState({ cats: new Set(data.catList.map((c) => c.name)) }));

@@ -842,11 +842,11 @@ body[data-view="subjective"] .cat.is-zero {
 
 /* ---------- 主観視点のパネル ---------- */
 
-/* 円との比較 */
+/* 円との比較（見出しの数字の下の1文） */
+.sec-circle { margin-top: 6px; }
 .circle-line { margin: 0; font-size: 18px; line-height: 1.35; }
 .circle-line strong { font-size: 22px; }
-.legend { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 16px; line-height: 1.45; color: var(--ink-2); }
-.legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+/* 地図の記号（凡例の見本。凡例は地図の左下 #subj-legend。町丁目の比較の凡例と同じ .blocks-legend の置き方） */
 .key { display: inline-block; flex: 0 0 auto; vertical-align: -2px; }
 .key-reached, .key-hollow {
   width: 14px; height: 14px; border-radius: 50%;
@@ -858,7 +858,7 @@ body[data-view="subjective"] .cat.is-zero {
 .key-road { width: 22px; height: 0; border-top: 3px solid var(--road); }
 
 /* 区内全体との比較 */
-.compare-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.compare-head { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 4px 12px; }
 .basis { display: flex; align-items: center; gap: 6px; }
 .basis-label { font-size: 16px; color: var(--ink-3); margin-right: 2px; }
 .basis button { min-width: 4em; padding: 0 10px; min-height: 34px; font-weight: 700; }
@@ -950,6 +950,105 @@ body[data-view="subjective"] .cat.is-zero {
 .reach-list li + li { border-top: 1px solid var(--line-soft); }
 .rl-min { font-weight: 700; text-align: right; color: var(--green-text); }
 .rl-name { overflow-wrap: anywhere; }
+
+/* ---------- パネルの整理（主観視点と町丁目の比較。notes/ui-spec.md「パネルの整理」） ----------
+ * 一度に見せるものを絞り、余白で区切る。まとまり（見出しの数字、タブ、絞り込み、一覧など）どうしの間は 20px、区切りの線は見出しの数字の下の1本だけ。
+ * 俯瞰視点のパネルは変えない（ここは body[data-view] が subjective・blocks のときだけ効かせる） */
+
+/* 見出しの数字の下の1本の線（タブ・絞り込みが続くときだけ。app.js が .has-rule を付ける） */
+.sec-headline.has-rule { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+body:is([data-view="subjective"], [data-view="blocks"]) .sec { padding: 0; border-top: 0; }
+body:is([data-view="subjective"], [data-view="blocks"]) .sec-headline { padding: 10px 0 0; }
+body:is([data-view="subjective"], [data-view="blocks"]) .sec-headline.has-rule { padding-bottom: 14px; }
+/* まとまりの間（パネル直下、タブの中身の中） */
+body:is([data-view="subjective"], [data-view="blocks"]) :is(.panel, .ppanel) > * + * { margin-top: 20px; }
+body:is([data-view="subjective"], [data-view="blocks"]) .panel { padding-bottom: 0; }
+
+/* まとまりの見出しは 16px の太字、補足（「（届く施設の内訳）」「（歩く分数の短い順・N 件）」など）は 14px の灰色 */
+body:is([data-view="subjective"], [data-view="blocks"]) .panel h2 { font-size: 16px; font-weight: 700; color: var(--ink-2); }
+body:is([data-view="subjective"], [data-view="blocks"]) .panel .h-note { font-size: 14px; font-weight: 500; color: var(--ink-3); }
+
+/* タブ（主観視点）：左右の矢印キーでも切り替わる。選んでいるタブは太い縁と地 */
+.ptabs { display: flex; gap: 8px; flex: 0 0 auto; }
+.ptabs button {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+  padding: 2px 8px;
+  background: var(--bg);
+  color: var(--ink-2);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.ptabs button:hover { background: var(--hover-bg); }
+.ptabs button[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--chip-bg);
+  border: 2px solid var(--ink);
+  padding: 1px 7px;              /* 縁が 2px になるぶん、大きさは変えない */
+}
+
+/* タブの中身。「届く施設」は残りの高さを一覧が使う */
+.ppanel { min-width: 0; }
+.ppanel-reach { flex: 1 1 0; display: flex; flex-direction: column; }
+.ppanel-compare { flex: 0 0 auto; }
+.ppanel-reach > .sec-filter { flex: 0 0 auto; }
+.compare-target { margin: 0; font-size: 16px; line-height: 1.4; color: var(--ink-2); text-wrap: pretty; }
+body:is([data-view="subjective"], [data-view="blocks"]) .ppanel-compare > .sec-compare { margin-top: 12px; }
+body:is([data-view="subjective"], [data-view="blocks"]) .sec-filter .filter-head { margin-bottom: 6px; }
+
+/* 町丁目の比較：絞り込みは折りたたみの見出し行（「施設の大区分：…」）が見出しを兼ねるので、開いた中では見出しの文字を出さず（読み上げ用には残す）、件数の添え書きとボタンを1行にする */
+body[data-view="blocks"] #filter-h .h-title {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+body[data-view="blocks"] #filter-note { margin-left: 0; }
+
+/* 折りたたみ（町丁目の比較：絞り込み、数字の注意）。見出し行を1行で出し、開くと中身が出る。開閉の状態は視点を出入りしても保つ */
+.fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 3px 12px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+  list-style: none;
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 0; height: 0;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-left: 9px solid var(--ink-2);
+  transition: transform 0.15s;
+}
+.fold[open] > summary::before { transform: rotate(90deg); }
+.fold > summary:hover { background: var(--hover-bg); }
+.fold-body { margin-top: 10px; }
+#blocks-filter-body > .sec-filter { padding: 0; }
+/* 小さい折りたたみ（一覧の上の「この数字の注意」）：枠なしで1行 */
+.fold-small { flex: 0 0 auto; margin: 0 0 6px; }
+.fold-small > summary { min-height: 32px; padding: 0 2px; border: 0; background: transparent; color: var(--ink-2); font-weight: 500; }
+.fold-small > summary:hover { background: transparent; text-decoration: underline; }
+.fold-small .fold-body { margin: 4px 0 0; padding: 0 0 0 22px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+.fold-small .fold-body li + li { margin-top: 3px; }
 
 /* ---------- 町丁目の比較のパネル ---------- */
 
@@ -1079,6 +1178,20 @@ body[data-view="blocks"] .lead {
   body:is([data-view="subjective"], [data-view="blocks"]) .filter-list { gap: 4px 6px; }
 }
 
+/* 高さが足りない画面（1280×720 など。幅 800px 以上）：主観視点のパネルが縦スクロールなしに収まるよう、まとまりの中の余白だけ詰める（まとまりの間の 20px は保つ） */
+@media (min-width: 800px) and (max-height: 800px) {
+  body:is([data-view="subjective"], [data-view="blocks"]) .sec-headline.has-rule { padding-bottom: 8px; }
+  .sec-circle { margin-top: 4px; }
+  .circle-line { line-height: 1.3; }
+  .ptabs button { min-height: 34px; }
+  .compare-target { line-height: 1.3; }
+  body:is([data-view="subjective"], [data-view="blocks"]) .ppanel-compare > .sec-compare { margin-top: 8px; }
+  .ages { margin-top: 0; }
+  .compare-sentence { margin-top: 0; }
+  .compare-chart { margin-top: 0; }
+  .compare-note { line-height: 1.25; }
+}
+
 /* 幅 1600px 未満では、上段（タイトル・切り替え・問い・右端のボタン）の間隔だけ詰めて、俯瞰視点と町丁目の比較の問いが1行に収まる幅（1280px）を保つ */
 @media (min-width: 800px) and (max-width: 1599px) {
   .top { gap: 8px 20px; }
@@ -1120,6 +1233,7 @@ body[data-view="blocks"] .lead {
   .compare-sentence strong { font-size: 21px; }
   .cat { min-height: 40px; grid-template-columns: 18px 5.8em minmax(0, 1fr) 2.6em; gap: 6px; }
   .sec-list { display: block; min-height: 0; }
+  .ppanel-reach { display: block; }
   .reach-list { overflow: visible; }
   .blocks-ul { overflow: visible; min-height: 0; }
   /* 幅が狭いので、1行目に 順位・町丁目名・値、2行目に横棒 */
