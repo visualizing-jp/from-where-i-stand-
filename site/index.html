@@ -58,6 +58,8 @@
         <button type="button" id="labels-toggle" aria-pressed="true" title="地名の表示と非表示（L キー）">地名</button>
       </div>
       <p id="map-guide" class="map-guide" hidden>地図をクリックして地点を選ぶ</p>
+      <!-- 主観視点：地図の記号の凡例（地点が選ばれているときだけ。app.js が中身を作る。幅 800px 未満では地図の下） -->
+      <div id="subj-legend" class="blocks-legend subj-legend" aria-label="凡例：地図の記号" hidden></div>
       <!-- 町丁目の比較：中央値の5段階の色（app.js が中身を作る） -->
       <div id="blocks-legend" class="blocks-legend" aria-label="凡例：町丁目ごとの中央値" hidden></div>
       <!-- 町丁目の比較のチャート：図（<svg id="blocks-chart">）は app.js がチャートのときだけここに作る。計算中・大区分なしのときは、図の代わりにこの案内を出す -->
@@ -75,27 +77,43 @@
     </footer>
   </div>
 
-  <!-- 右：パネル。上から 見出しの数字 → 円との比較 → 区内全体との比較 → 絞り込み → 一覧 -->
+  <!-- 右：パネル。主観視点は 見出しの数字と円との比較 → タブ（届く施設｜区内全体との比較）→ タブの中身の3つだけ。
+       町丁目の比較は 見出しの数字 → 絞り込み（折りたたみ）→ 町丁目の一覧。俯瞰視点は 見出しの数字 → 絞り込み → 案内 -->
   <aside id="panel" class="panel" aria-label="パネル">
 
-    <!-- 見出しの数字：両方の視点で同じ位置・同じ大きさ -->
+    <!-- 見出しの数字：両方の視点で同じ位置・同じ大きさ。主観視点では、その下に円との比較の文（#sec-circle） -->
     <section id="sec-headline" class="sec sec-headline" aria-label="見出しの数字">
       <p class="lead" id="headline-lead"></p>
       <p class="headline" id="headline-figure" aria-live="polite"><span class="num" id="headline-num">0</span><span class="unit">施設</span></p>
       <p class="sub" id="headline-sub"></p>
       <p class="subj-message" id="headline-msg" hidden></p>
+      <!-- 主観視点：円との比較（文だけ。地図の記号の凡例は地図の左下 #subj-legend） -->
+      <div id="sec-circle" class="sec-circle" aria-label="直線距離の円との比較" hidden></div>
     </section>
 
-    <!-- 主観視点：円との比較 -->
-    <section id="sec-circle" class="sec sec-circle" aria-label="直線距離の円との比較" hidden></section>
+    <!-- 主観視点：タブ。状態は state.panelTab（'reach' | 'compare'）。地点が未選択・歩ける道がないときは出さない -->
+    <div id="panel-tabs" class="ptabs" role="tablist" aria-label="パネルの表示" hidden>
+      <button type="button" role="tab" id="ptab-reach" aria-selected="true" aria-controls="ppanel-reach" tabindex="0">届く施設</button>
+      <button type="button" role="tab" id="ptab-compare" aria-selected="false" aria-controls="ppanel-compare" tabindex="-1">区内全体との比較</button>
+    </div>
 
-    <!-- 主観視点：区内全体との比較（骨組みは app.js が作る） -->
-    <section id="subj-compare" class="sec sec-compare" aria-label="区内全体との比較" hidden></section>
+    <!-- タブ「届く施設」：絞り込み（主観視点のときだけ、app.js が #sec-filter をここへ移す）と、届く施設の一覧 -->
+    <div id="ppanel-reach" class="ppanel ppanel-reach" role="tabpanel" aria-labelledby="ptab-reach" hidden>
+      <!-- 主観視点：届く施設の一覧（パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
+      <section id="subj-list" class="sec sec-list" aria-label="届く施設の一覧" hidden></section>
+    </div>
 
-    <!-- 絞り込み：両方の視点で共通。俯瞰は横棒つきの一覧、主観は小さなボタンの折り返し -->
+    <!-- タブ「区内全体との比較」：数える対象の1行と、比較（骨組みは app.js が作る） -->
+    <div id="ppanel-compare" class="ppanel ppanel-compare" role="tabpanel" aria-labelledby="ptab-compare" hidden>
+      <p id="compare-target" class="compare-target"></p>
+      <section id="subj-compare" class="sec sec-compare" aria-label="区内全体との比較" hidden></section>
+    </div>
+
+    <!-- 絞り込み：両方の視点で共通（ボタンは1組だけ）。俯瞰は横棒つきの一覧、主観は小さなボタンの折り返し。
+         app.js が視点に合わせて置き場所を変える（俯瞰：ここ、主観：#ppanel-reach の先頭、町丁目の比較：#blocks-filter の中） -->
     <section id="sec-filter" class="sec sec-filter" aria-labelledby="filter-h">
       <div class="filter-head">
-        <h2 id="filter-h">施設の大区分<span id="filter-note" class="h-note"></span></h2>
+        <h2 id="filter-h"><span class="h-title">施設の大区分</span><span id="filter-note" class="h-note"></span></h2>
         <div class="filter-all">
           <button type="button" id="cat-all">すべて選ぶ</button>
           <button type="button" id="cat-none">すべて外す</button>
@@ -109,8 +127,11 @@
       <p id="overview-note" class="note"></p>
     </section>
 
-    <!-- 主観視点：届く施設の一覧（パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
-    <section id="subj-list" class="sec sec-list" aria-label="届く施設の一覧" hidden></section>
+    <!-- 町丁目の比較：絞り込みは折りたたんで1行（既定は閉じている）。開くと #sec-filter がこの中に入る -->
+    <details id="blocks-filter" class="fold" hidden>
+      <summary><span id="blocks-filter-summary">施設の大区分：すべて（13）</span></summary>
+      <div id="blocks-filter-body" class="fold-body"></div>
+    </details>
 
     <!-- 町丁目の比較：155 町丁目の一覧（中央値の順。パネルの残りの高さの中でスクロール。幅 800px 未満ではページ全体のスクロール） -->
     <section id="blocks-list" class="sec sec-list sec-blocks" aria-labelledby="blocks-list-h" hidden>
@@ -121,7 +142,14 @@
           <button type="button" id="blocks-sort-asc" aria-pressed="false">少ない順</button>
         </div>
       </div>
-      <p class="blist-note">棒は町内の地点の中央値、線は最小〜最大。区外の施設は数えず、区境の町は少なめです。行を選ぶと町の代表点の主観視点へ（数は中央値と異なります）</p>
+      <p class="blist-note">棒＝町内の地点の中央値、線＝最小〜最大</p>
+      <details id="blocks-notes" class="fold fold-small">
+        <summary>この数字の注意</summary>
+        <ul class="fold-body">
+          <li>区外の施設は数えていないので、区境の町は実際より少なく出ます</li>
+          <li>行を選ぶと、町の代表点の主観視点に移ります。代表点の数は、中央値と同じとは限りません</li>
+        </ul>
+      </details>
       <p id="blocks-msg" class="subj-message" role="status" hidden></p>
       <ul id="blocks-ul" class="blocks-ul" aria-label="町丁目の一覧（中央値の順）"></ul>
     </section>

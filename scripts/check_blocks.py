@@ -22,7 +22,10 @@ Python 側で、町丁目ごとの n・最小・中央値・最大、順位（�
     押すと入り、もう一度押す（3 キーも同じ）と入る前の視点（俯瞰・主観）に戻る。切り替えのどちらかを押すと、その視点へ移る。
     幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。上段は1行（390px は崩れのない折り返し）。
   - 行を Enter で選んで主観視点へ移ったとき、フォーカスは「主観視点」ボタン。行の aria-label
-  - 一覧の上の注記：1280×720（1600×900 でも）で3行以内、一覧が6行以上見える
+  - パネルの整理（notes/ui-spec.md「パネルの整理」の「町丁目の比較」）：パネルは 見出しの数字 → 絞り込み（折りたたみ <details id="blocks-filter">、既定は閉じている、見出し行「施設の大区分：すべて（13）」
+    「施設の大区分：13 のうち 3 を選択」）→ 町丁目の一覧（読み方の1行「棒＝町内の地点の中央値、線＝最小〜最大」と、折りたたみ <details id="blocks-notes">「この数字の注意」、既定は閉じている）の3つ。
+    折りたたみが閉じているとき、1280×720 で一覧が 8 行以上、1600×900 で 14 行以上見える。大区分のボタンを操作する確認は、折りたたみを開いて行い、操作のあと元の状態に戻す
+    （Ctx.set_cats）。折りたたみの開閉の保持、まとまりの間の余白（20px 以上）、区切りの線は check_ui3.py の check_panel でも確かめる
   - 絞り込みの件数（区全体）、読み方の添え書き、並びのボタン
   - KotoApp.blockStats() の返す配列が、Python 側の計算と一致すること（実装の返す値を、独立の計算と突き合わせる）
   - チャート（地図と切り替える。notes/ui-spec.md の「チャート（地図と切り替える）」。check_chart）：切り替えのボタン（#blocks-mode-map・#blocks-mode-chart、見出し「表示」、徒歩の分数の後ろ、aria-pressed）、
@@ -72,8 +75,11 @@ NO_CALC = "計算できません"
 CURRENT_BADGE = "いまの地点"
 LIST_HEAD = "町丁目の一覧"
 SORT_LABELS = {"desc": "多い順", "asc": "少ない順"}
-READING_NOTE = ("棒は町内の地点の中央値、線は最小〜最大。区外の施設は数えず、区境の町は少なめです。"
-                "行を選ぶと町の代表点の主観視点へ（数は中央値と異なります）")
+READING_NOTE = "棒＝町内の地点の中央値、線＝最小〜最大"     # 一覧の上の読み方の1行。注意（区外の施設・代表点）は、折りたたみ #blocks-notes に入っている
+NOTES_SUMMARY = "この数字の注意"
+NOTES_ITEMS = ["区外の施設は数えていないので、区境の町は実際より少なく出ます",
+               "行を選ぶと、町の代表点の主観視点に移ります。代表点の数は、中央値と同じとは限りません"]
+FILTER_SUMMARY_ALL = "施設の大区分：すべて（13）"
 LOW_LABEL = "1 未満"
 ROW_ARIA_TAIL = "。選ぶと主観視点に移ります"
 NAMED_LOW = ["有明三丁目", "有明四丁目", "青海二丁目"]       # 中央値が 1 未満の町丁目（地図の南側。10分・全大区分）
@@ -255,6 +261,7 @@ READB = """() => {
   const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim();
   const vis = (e) => {
     if (!e) return false;
+    if (e.checkVisibility && !e.checkVisibility()) return false;       // 閉じた <details> の中（content-visibility: hidden）も見えないものとして扱う
     for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
       if (x.hidden) return false;
       const cs = getComputedStyle(x);
@@ -307,7 +314,7 @@ READB = """() => {
   const ml = q('.marker-label');
   const t = KotoApp.getTransform();
   const sortBtn = (id) => { const b = q('#' + id); return b ? { pressed: b.getAttribute('aria-pressed'), text: norm(b.textContent), fs: parseFloat(getComputedStyle(b).fontSize) } : null; };
-  const note = list ? [...list.querySelectorAll('*')].filter((e) => !e.querySelector('*') && norm(e.textContent).replace(/\\s/g, '').startsWith('棒は町内'))[0] : null;
+  const note = list ? [...list.querySelectorAll('*')].filter((e) => !e.querySelector('*') && norm(e.textContent).replace(/\\s/g, '').startsWith('棒＝町内'))[0] : null;
   const head = list ? [...list.querySelectorAll('h1,h2,h3,h4')].filter((h) => norm(h.textContent) === '町丁目の一覧')[0] : null;
   const firstRow = q('#blocks-list button.block-row');
   const msgEl = q('#blocks-msg');
@@ -515,6 +522,11 @@ class Ctx:
         self.settle(350)
 
     def set_cats(self, key):
+        # 町丁目の比較では、絞り込みは折りたたみ（#blocks-filter）の中にある。閉じていれば見出し行をクリックして開き、操作のあと元の状態に戻す
+        in_blocks = self.page.evaluate("KotoApp.state.view === 'blocks'")
+        was_open = self.page.evaluate("document.getElementById('blocks-filter').open")
+        if in_blocks and not was_open:
+            self.page.click("#blocks-filter > summary")
         if key == "all":
             self.page.click("#cat-all")
         elif key == "none":
@@ -523,6 +535,8 @@ class Ctx:
             self.page.click("#cat-none")
             for c in CATS_SPEC[key]:
                 self.page.click("#filter-list button.cat[data-cat='%s']" % c)
+        if in_blocks and not was_open:
+            self.page.click("#blocks-filter > summary")
         self.settle(350)
 
     def set_sort(self, s):
@@ -663,11 +677,11 @@ def check_reading_note(c, label, s):
     mobile = c.page.viewport_size["width"] < 800
     if not mobile and s["noteRect"] is not None and s["noteLH"]:
         lines = s["noteRect"]["h"] / s["noteLH"]
-        ok(f"{tag} {label}：一覧の上の注記は 3 行以内（{lines:.2f} 行）", lines <= 3.05, (s["noteRect"]["h"], s["noteLH"]))
+        ok(f"{tag} {label}：一覧の上の読み方は 1 行（{lines:.2f} 行）", lines <= 1.05, (s["noteRect"]["h"], s["noteLH"]))
     ok(f"{tag} {label}：一覧の見出しは「{LIST_HEAD}」、その下（一覧の上）に読み方と前提の文を常に添える（14px 以上）",
        s["listHead"] == LIST_HEAD and s["noteText"] is not None and squash(s["noteText"]) == squash(READING_NOTE) and s["noteFs"] is not None and s["noteFs"] >= 14
        and s["headRect"] is not None and s["noteRect"] is not None and s["noteRect"]["t"] >= s["headRect"]["b"] - 1
-       and (s["firstRowRect"] is None or s["noteRect"]["b"] <= s["firstRowRect"]["t"] + 1), (s["listHead"], s["noteText"], s["noteFs"]))
+       and (s["firstRowRect"] is None or s["noteRect"]["b"] <= s["firstRowRect"]["t"] + 1), (s["listHead"], s["noteText"], s["noteFs"], s["headRect"], s["noteRect"], s["firstRowRect"], s["ulScroll"]))
 
 
 UNDER1_SEEN = []    # (中央値が 1 未満の町丁目の数, 中央値が 0 の町丁目の数)。両者が違う条件が 1 つ以上あれば、「0.5 も数える」確認が効いている
@@ -852,7 +866,23 @@ def check_structure(c, label):
     ok(f"{tag} {label}：操作の帯（#subj-bar）は徒歩の分数（5分・10分・15分）だけ。地点のボタン・町丁目のドロップダウン・「地図をクリックしても選べます」は出さない",
        s["barVisible"] and [m["t"] for m in mins] == ["5分", "10分", "15分"] and all(m["vis"] for m in mins) and not s["presetsVisible"] and not s["ddVisible"] and not s["hintVisible"], (s["barText"], s["presetsVisible"], s["ddVisible"], s["hintVisible"]))
     ok(f"{tag} {label}：帯は地図の上に重ならない（帯の下端 {s['barRect']['b'] if s['barRect'] else None} <= 地図の上端 {s['mapRect']['t']}）", s["barRect"] is not None and s["barRect"]["b"] <= s["mapRect"]["t"] + 0.5, (s["barRect"], s["mapRect"]))
-    ok(f"{tag} {label}：絞り込みは主観視点と同じ小さなボタン（横棒なし）、一覧は <section id=\"blocks-list\">", s["filterVisible"] and s["tracks"] == 0 and c.page.evaluate("document.querySelector('#blocks-list') && document.querySelector('#blocks-list').tagName") == "SECTION", s["tracks"])
+    # 絞り込みは折りたたみ（<details id="blocks-filter">、既定は閉じている）。開くと、主観視点と同じ小さなボタン（横棒なし）が出る
+    fold = c.page.evaluate("""() => { const f = document.getElementById('blocks-filter'), n = document.getElementById('blocks-notes');
+      return { tag: f && f.tagName, open: f && f.open, summary: f && f.querySelector('summary').textContent.trim().replace(/\\s+/g, ' '), chipsHidden: !document.querySelector('#filter-list button.cat').checkVisibility(),
+        notesTag: n && n.tagName, notesOpen: n && n.open, notesSummary: n && n.querySelector('summary').textContent.trim(), notesIn: !!n && document.getElementById('blocks-list').contains(n) }; }""")
+    ok(f"{tag} {label}：絞り込みは <details id=\"blocks-filter\">（既定は閉じている）で、見出し行は「{FILTER_SUMMARY_ALL}」。閉じているあいだは大区分のボタンが見えない。一覧の注意は <details id=\"blocks-notes\">（見出し行「{NOTES_SUMMARY}」、既定は閉じている）で、一覧の中にある",
+       fold["tag"] == "DETAILS" and not fold["open"] and fold["summary"] == FILTER_SUMMARY_ALL and fold["chipsHidden"] and fold["notesTag"] == "DETAILS" and not fold["notesOpen"] and fold["notesSummary"] == NOTES_SUMMARY and fold["notesIn"], fold)
+    c.page.click("#blocks-filter > summary")
+    c.page.click("#blocks-notes > summary")
+    c.settle(300)
+    opened = c.read()
+    notes_txt = c.page.evaluate("[...document.querySelectorAll('#blocks-notes li')].map((e) => e.textContent.trim())")
+    ok(f"{tag} {label}：開くと、絞り込みは主観視点と同じ小さなボタン（横棒なし）、一覧は <section id=\"blocks-list\">。注意は 2 文「{NOTES_ITEMS[0]}」「{NOTES_ITEMS[1]}」",
+       opened["filterVisible"] and opened["tracks"] == 0 and len([x for x in opened["cats"]]) == 13 and notes_txt == NOTES_ITEMS
+       and c.page.evaluate("document.querySelector('#blocks-list') && document.querySelector('#blocks-list').tagName") == "SECTION", (opened["tracks"], notes_txt))
+    c.page.click("#blocks-filter > summary")
+    c.page.click("#blocks-notes > summary")
+    c.settle(300)
 
 
 # ---------------------------------------------------------------- 画面の大きさごとの実行
@@ -917,7 +947,9 @@ def run(p, w, h, tag):
     if not mobile:
         ok(f"{tag} 一覧はパネルの残りの高さの中でスクロール（枠 {lb.get('box')}）、パネルとページはスクロールしない、全体が見える行 {lb.get('fullyVisible')}",
            lb.get("box") is not None and lb["box"]["sh"] > lb["box"]["ch"] + 1 and lb["panel"]["sh"] <= lb["panel"]["ch"] + 1 and lb["doc"]["sh"] <= lb["doc"]["ih"] + 1 and lb["fullyVisible"] >= 1, lb)
-        ok(f"{tag} 一覧が 6 行以上、全体が見える（{lb.get('fullyVisible')} 行。一覧の上の注記が 3 行以内のときの、枠の高さ {lb['box']['ch'] if lb.get('box') else None}px）", lb.get("fullyVisible", 0) >= 6, lb)
+        need = 14 if h >= 900 else 8      # 折りたたみ（絞り込み・注意）が閉じているとき、1600×900 で 14 行以上、1280×720 で 8 行以上
+        print(f"LIST {tag} 折りたたみを閉じた状態：一覧が見える行数 {lb.get('fullyVisible')}")
+        ok(f"{tag} 折りたたみが閉じているとき、一覧が {need} 行以上、全体が見える（{lb.get('fullyVisible')} 行。枠の高さ {lb['box']['ch'] if lb.get('box') else None}px）", lb.get("fullyVisible", 0) >= need, lb)
     else:
         ok(f"{tag} 幅 800px 未満では、一覧は入れ子にスクロールせず、ページ全体のスクロールで読める（枠 {lb.get('box')}、ページの高さ {lb['doc']['sh']}、画面 {lb['doc']['ih']}）",
            lb.get("box") is None and lb["doc"]["sh"] > lb["doc"]["ih"] and lb["panel"]["oy"] != "auto" or (lb.get("box") is None and lb["doc"]["sh"] > lb["doc"]["ih"]), lb)
@@ -950,6 +982,7 @@ def check_tab(c):
     """キーボード：切り替えのボタン、右端の「町丁目の比較」、並びのボタン、一覧の行が Tab で移動でき、フォーカスが見える"""
     page, tag = c.page, c.tag
     page.evaluate("document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0)")
+    page.click(".top h1")          # Tab の出発点を、上段の先頭に戻す（直前に折りたたみの見出し行などをクリックしていると、そこから先に進む）
     seen = {}
     for _ in range(40):
         page.keyboard.press("Tab")
@@ -962,10 +995,19 @@ def check_tab(c):
     need = ["btn-overview", "btn-subjective", "btn-blocks", "blocks-sort-desc", "blocks-sort-asc"]
     order = [n for n in seen if n in need]
     ok(f"{tag} Tab で、切り替えの2つ、右端の「町丁目の比較」、並びのボタンの順に移動でき、フォーカスが見える（outline か影。順は {order}）", order == need and all(n in seen and seen[n]["fv"] and (seen[n]["outline"] or seen[n]["shadow"]) for n in need), {n: seen.get(n) for n in need})
+    # 並びのボタンの次は、一覧の上の折りたたみ「この数字の注意」の見出し行（<summary>）、その次が一覧の行
+    page.keyboard.press("Tab")
+    sm = page.evaluate("""() => { const e = document.activeElement; if (!e || e.tagName !== 'SUMMARY' || !e.closest('#blocks-notes')) return null; const cs = getComputedStyle(e);
+      return { text: e.textContent.trim(), outline: cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0, shadow: cs.boxShadow !== 'none', fv: e.matches(':focus-visible') }; }""")
+    ok(f"{tag} Tab で並びのボタンの次は「{NOTES_SUMMARY}」の見出し行に移り、フォーカスが見える。Enter で開閉できる", sm is not None and sm["text"] == NOTES_SUMMARY and sm["fv"] and (sm["outline"] or sm["shadow"]), sm)
+    page.keyboard.press("Enter")
+    opened_by_key = page.evaluate("document.getElementById('blocks-notes').open")
+    page.keyboard.press("Enter")
+    ok(f"{tag} 「{NOTES_SUMMARY}」の見出し行は、キーボードの Enter で開き、もう一度で閉じる", opened_by_key and not page.evaluate("document.getElementById('blocks-notes').open"), opened_by_key)
     page.keyboard.press("Tab")
     row = page.evaluate("""() => { const e = document.activeElement; if (!e || !e.classList.contains('block-row')) return null; const cs = getComputedStyle(e);
       return { key: e.dataset.key, outline: cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0, shadow: cs.boxShadow !== 'none', fv: e.matches(':focus-visible') }; }""")
-    ok(f"{tag} Tab で並びのボタンの次は一覧の行に移り、フォーカスが見える", row is not None and row["fv"] and (row["outline"] or row["shadow"]), row)
+    ok(f"{tag} Tab で「{NOTES_SUMMARY}」の次は一覧の行に移り、フォーカスが見える", row is not None and row["fv"] and (row["outline"] or row["shadow"]), row)
     page.evaluate("document.activeElement && document.activeElement.blur()")
     c.settle(150)
 
@@ -1615,6 +1657,7 @@ CHARTJS = """() => {
   const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim();
   const vis = (e) => {
     if (!e) return false;
+    if (e.checkVisibility && !e.checkVisibility()) return false;       // 閉じた <details> の中（content-visibility: hidden）も見えないものとして扱う
     for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
       if (x.hidden) return false;
       const cs = getComputedStyle(x);

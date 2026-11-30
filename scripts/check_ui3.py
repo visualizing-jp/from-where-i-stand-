@@ -31,7 +31,16 @@ KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countRea
   - 上段（check_top。「画面の構成」の1と「町丁目の比較」の「切り替えと状態」）：視点の切り替えは「俯瞰視点」「主観視点」の2択で、「町丁目の比較」（#btn-blocks）はその外、
     上段の右端に小さく置く（切り替えより一段小さく、枠線だけ、文字 16px）。幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。
     上段は1行（390px は崩れのない折り返し）。表示中の視点のボタンだけ aria-pressed="true"。キー 1・2・3。右端のボタンと 3 キーはもう一度押すと入る前の視点（俯瞰・主観）に戻る。
-スクリーンショットは notes/shots6/ に保存する。
+パネルの整理（notes/ui-spec.md「パネルの整理（主観視点と町丁目の比較）」）：主観視点のパネルは、見出しの数字と円との比較の文、タブ（「届く施設」「区内全体との比較」）、選んでいるタブの中身の3つだけ。
+このスクリプトの既存の確認は、タブの中身ごとに次の前提で書き直してある。
+  - 区内全体との比較（基準・年代・文・図・注記）の確認は「区内全体との比較」のタブ、絞り込みのボタンと届く施設の一覧の確認は「届く施設」のタブを選んでから行う。
+    open_page() が page.click／hover／focus／select_option／evaluate を包み、押す・読む要素に応じてタブを切り替える（state.panelTab を JS で変える。画面の操作そのものは check_panel の確認で実際にクリックする）。
+    READ（画面の状態の読み取り）は、両方のタブを読んで合わせる（読み終えたら元のタブに戻し、フォーカスも戻す）。
+  - 地図の記号の凡例は、パネルではなく地図の左下（#subj-legend）。
+  - 1600×900 と 1280×720 で、パネルが縦スクロールなしに収まることは、タブごとに確かめる（FIT をタブごとに読む）。
+check_panel() が「パネルの整理」の各文の確認（タブの role・aria-selected・矢印キー、状態の保持、「対象：…」の行、凡例の位置、余白 20px 以上、スクロールなしに収まること、一覧が見える行数）を行い、
+notes/shots8/ にスクリーンショット（主観視点の2つのタブ、地点が未選択、町丁目の比較、俯瞰視点）を保存する。
+スクリーンショットは notes/shots6/（既存の確認）と notes/shots8/（パネルの整理）に保存する。
 """
 import json
 import math
@@ -43,7 +52,9 @@ from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
 BASE = "http://127.0.0.1:8765/"
 SHOTS = ROOT + "notes/shots6/"
+SHOTS8 = ROOT + "notes/shots8/"
 os.makedirs(SHOTS, exist_ok=True)
+os.makedirs(SHOTS8, exist_ok=True)
 issues = []
 checks = []
 
@@ -83,13 +94,14 @@ READ = """() => {
     sub: txt('#headline-sub'),
     msg: vis('#headline-msg') ? txt('#headline-msg') : null,
     circle: vis('#sec-circle') ? txt('#sec-circle .circle-line') : null,
-    legend: vis('#sec-circle') ? [...document.querySelectorAll('#sec-circle .legend-item')].map((e) => e.textContent.trim()) : null,
+    legend: vis('#subj-legend') ? [...document.querySelectorAll('#subj-legend .legend-item')].map((e) => e.textContent.trim()) : null,
+    tabsVisible: vis('#panel-tabs'), panelTab: KotoApp.state.panelTab,
     circleVisible: vis('#sec-circle'), compareVisible: vis('#subj-compare'), listVisible: vis('#subj-list'),
     compareWait: vis('#compare-wait') ? txt('#compare-wait') : null,
     compareEmpty: vis('#compare-empty') ? txt('#compare-empty') : null,
     sentence: vis('#compare-body') ? txt('#compare-sentence') : null,
     chart: vis('#compare-chart svg'),
-    listItems: n('#subj-list .reach-list li'), listHead: txt('#subj-list h2'),
+    listItems: vis('#subj-list') ? n('#subj-list .reach-list li') : 0, listHead: vis('#subj-list') ? txt('#subj-list h2') : null,
     dotsReached: n('.subj-reached circle'), dotsHollow: n('.subj-hollow circle'),
     circlePath: n('#layer-subjective path.subj-circle'),
     roadPath: n('#layer-roads path.walk-roads'),
@@ -188,7 +200,9 @@ FIT = """() => {
   const add = (name, e) => { if (e && !e.closest('[hidden]')) items[name] = R(e); };
   add('headline-figure', q('#headline-figure'));
   add('sec-circle', q('#sec-circle'));
-  add('legend', q('#sec-circle .legend'));
+  add('sec-headline', q('#sec-headline'));
+  add('panel-tabs', q('#panel-tabs'));
+  add('compare-target', q('#compare-target'));
   add('subj-compare', q('#subj-compare'));
   add('compare-basis', q('#compare-basis'));
   add('compare-age', q('#compare-age'));
@@ -281,7 +295,7 @@ FONTS = """() => {
   const all = (s) => Math.min(...[...document.querySelectorAll(s)].filter((e) => !e.closest('[hidden]')).map((e) => parseFloat(getComputedStyle(e).fontSize)));
   return {
     body: fs('body'), who: fs('#question-who'), question: fs('#question-text'), lead: fs('#headline-lead'),
-    sentence: fs('#compare-sentence'), circle: fs('#sec-circle .circle-line'), legend: fs('#sec-circle .legend'),
+    sentence: fs('#compare-sentence'), circle: fs('#sec-circle .circle-line'), legend: fs('#subj-legend .bl-text'),
     listItem: fs('.reach-list li'), source: fs('#source'), tooltip: fs('#tooltip'),
     barHint: fs('.bar-hint'), presets: fs('#subj-presets button'), chips: fs('#filter-list button.cat'),
     allButtonsMin: all('button'),
@@ -335,10 +349,10 @@ NOTELAY = """() => {
 STABLE = """() => {
   const q = (s) => document.querySelector(s), R = (s) => q(s).getBoundingClientRect();
   const sv = R('#compare-chart svg');
-  return { filterTop: R('#filter-h').top, chartTop: sv.top, chartW: sv.width, chartH: sv.height,
+  return { filterTop: R('#compare-target').top, chartTop: sv.top, chartW: sv.width, chartH: sv.height,
            noteTop: R('#compare-note').top, noteH: R('#compare-note').height, sentTop: R('#compare-sentence').top, sentH: R('#compare-sentence').height,
            ageTop: R('#compare-age').top, ageH: R('#compare-age').height, compareH: R('#subj-compare').height,
-           listTop: q('#subj-list') && !q('#subj-list').hidden ? R('#subj-list').top : null };
+           listTop: null };
 }"""
 
 # 届く施設の一覧：1件1行（幅 800px 以上）／折り返し（幅 800px 未満）
@@ -544,6 +558,73 @@ def grow(r, d):
 
 # ---------------------------------------------------------------- 共通の準備
 
+# ---- パネルの整理：タブとの付き合い方（docstring を参照）
+# 押す・読む要素が「区内全体との比較」のタブにあるか、「届く施設」のタブにあるか。セレクタや JS の文字列に含まれる印で決める
+COMPARE_MARKS = ("#compare-", ".basis", "subj-compare", "compare-svg", ".compare-", "ax-title", "area-below")
+REACH_MARKS = ("#cat-", "button.cat", "#filter-list", ".reach-list", "subj-list", "#filter-h", "#filter-note", "#sec-filter", "#subj-list")
+
+
+def tab_for(text):
+    """文字列が指すタブ（'compare' | 'reach'）。どちらでもない・両方のときは None"""
+    c = any(m in text for m in COMPARE_MARKS)
+    r = any(m in text for m in REACH_MARKS)
+    return "compare" if c and not r else ("reach" if r and not c else None)
+
+
+SET_TAB = """(n) => { const A = KotoApp; const t = document.getElementById('panel-tabs');
+  if (A.state.view === 'subjective' && !t.hidden && A.state.panelTab !== n) { A.setState({panelTab: n}); return true; } return false; }"""
+
+# 読み取りの印：どちらのタブにも属さない（両方のタブを読んで合わせる）
+def install_tab_helpers(page):
+    raw_eval = page.evaluate
+    raw = {n: getattr(page, n) for n in ("click", "hover", "focus", "select_option")}
+
+    def ensure(text):
+        t = tab_for(text) if isinstance(text, str) else None
+        if t:
+            raw_eval(SET_TAB, t)
+
+    def wrap(name):
+        def f(sel, *a, **k):
+            ensure(sel)
+            return raw[name](sel, *a, **k)
+        return f
+    for n in raw:
+        setattr(page, n, wrap(n))
+
+    def read_both():
+        s0 = raw_eval(READ)
+        if s0["view"] != "subjective" or not s0["tabsVisible"]:
+            return s0
+        cur = s0["panelTab"]
+        alt = "compare" if cur == "reach" else "reach"
+        # 切り替えるとフォーカスしていた要素が一度隠れるので、戻したあとでフォーカスを戻す
+        raw_eval("() => { window.__focusEl = document.activeElement; }")
+        raw_eval("(n) => KotoApp.setState({panelTab: n})", alt)
+        s1 = raw_eval(READ)
+        raw_eval("(n) => KotoApp.setState({panelTab: n})", cur)
+        raw_eval("() => { const e = window.__focusEl; window.__focusEl = null; if (e && e !== document.body && document.activeElement !== e && e.isConnected) e.focus({preventScroll: true}); }")
+        for k, v in s1.items():
+            if s0.get(k) in (None, False, 0, [], "") and v not in (None, False, 0, [], ""):
+                s0[k] = v
+        s0["panelTab"] = cur
+        return s0
+
+    def evaluate(js, arg=None):
+        if js is READ:
+            return read_both()
+        if isinstance(js, str):
+            ensure(js)
+        return raw_eval(js) if arg is None else raw_eval(js, arg)
+    page.evaluate = evaluate
+    page.raw_evaluate = raw_eval
+
+
+def use_tab(page, name):
+    """タブを選ぶ（JS。実際のクリックは check_panel で確かめる）"""
+    page.raw_evaluate(SET_TAB, name)
+
+
 def open_page(p, w, h, tag, reduced="no-preference"):
     b = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
     mobile = w < 800
@@ -559,6 +640,7 @@ def open_page(p, w, h, tag, reduced="no-preference"):
     page.goto(BASE, wait_until="networkidle")
     page.wait_for_selector("#layer-facilities circle")
     page.wait_for_function("KotoApp.walk.gridStatus === 'ready'", timeout=30000)
+    install_tab_helpers(page)
     return b, page, reqs
 
 
@@ -683,7 +765,8 @@ def static_checks():
     ok("外部のフォント・スクリプトを読み込まない", not re.search(r"https?://(?!www\.|catalog\.|nlftp\.)", html) and "@import" not in css and "@font-face" not in css)
     ok("区の外形の線を描かない（ward-outline も layers.ward もない）", "ward-outline" not in css and "layers.ward" not in js)
     ok("clickDistance(4) を設定している", re.search(r"clickDistance\(\s*(4|CLICK_DISTANCE)\s*\)", js) and "CLICK_DISTANCE = 4" in js)
-    ok("出典に details を使っていない（折りたたまない）", "<details" not in html)
+    src_html = re.search(r'<footer[^>]*id="source".*?</footer>', html, re.S)
+    ok("出典に details を使っていない（折りたたまない）", bool(src_html) and "<details" not in src_html.group(0))
 
 
 # ---------------------------------------------------------------- 計算中の表示
@@ -715,6 +798,7 @@ def check_computing(p):
     page.goto(BASE, wait_until="commit")
     page.wait_for_selector("#layer-facilities circle", timeout=15000)
     page.keyboard.press("2")
+    page.evaluate("KotoApp.setState({panelTab: 'compare'})")      # 「区内全体を計算中」は「区内全体との比較」のタブの中に出る
     page.click("#subj-presets button:has-text('東雲一丁目')")
     first = page.evaluate("document.querySelector('#headline-msg').textContent.trim()")
     ok("walk.json の読み込み中は案内が出る", "読み込み中" in first, first)
@@ -775,6 +859,11 @@ def run(p, w, h, tag, full):
     ref = lambda lon, lat, mins, cats=None: page.evaluate(REF, [lon, lat, mins, cats])
     scroll_top = lambda: page.evaluate("window.scrollTo(0, 0)")
     overflow = lambda: page.evaluate(OVERFLOW)
+
+    def fit_of(tab):
+        """タブ（'reach' | 'compare'）を選んで、パネルの中の各要素の位置を読む"""
+        use_tab(page, tab)
+        return page.raw_evaluate(FIT)
 
     def pick_preset(name, mins=None):
         if mins:
@@ -1164,7 +1253,7 @@ def run(p, w, h, tag, full):
                barBottom: document.getElementById('subj-bar').getBoundingClientRect().bottom, mapTop: m.top }; }""")
     ok(f"{tag} 地点が未選択：地図の中央に案内「地図をクリックして地点を選ぶ」", g["vis"] and g["text"] == "地図をクリックして地点を選ぶ" and abs(g["cx"]) < 3 and abs(g["cy"]) < 3 and g["inside"] and g["font"] >= 16, g)
     ok(f"{tag} 地点が未選択：全施設を薄く表示（{N_FAC} 点、不透明度 {g['dimOpacity']}）", s["facDim"] == N_FAC and float(g["dimOpacity"]) < 0.5, (s["facDim"], g["dimOpacity"]))
-    ok(f"{tag} 地点が未選択：パネルは案内だけ（円・比較・一覧なし）、「地点」ボタンは使えない", s["msg"] == "地図をクリックするか、上の地点を選んでください" and s["num"] is None and not s["circleVisible"] and not s["compareVisible"] and not s["listVisible"] and g["resetDisabled"] and g["resetText"] == "地点", (s["msg"], s["num"]))
+    ok(f"{tag} 地点が未選択：パネルは案内だけ（円・比較・一覧なし）、「地点」ボタンは使えない", s["msg"] == "地図をクリックするか、上の地点を選んでください" and s["num"] is None and not s["circleVisible"] and not s["compareVisible"] and not s["listVisible"] and not s["tabsVisible"] and s["legend"] is None and g["resetDisabled"] and g["resetText"] == "地点", (s["msg"], s["num"], s["tabsVisible"], s["legend"]))
     ok(f"{tag} 操作の帯：地点ボタン 9 つ、帯は地図の上（地図に重ならない）", g["bar"] and g["presets"] == 9 and g["barBottom"] <= g["mapTop"] + 0.5, (g["presets"], g["barBottom"], g["mapTop"]))
     shot("3-subjective-no-point")
     ok(f"{tag} 地点が未選択：はみ出しなし", not overflow()["bad"], overflow()["bad"])
@@ -1194,8 +1283,10 @@ def run(p, w, h, tag, full):
     ok(f"{tag} 一覧の件数 = 見出し", s["listItems"] == r["reach"], s["listItems"])
     ok(f"{tag} 文が仕様どおり（人口基準）", s["sentence"] == expected_sentence(r, "pop"), s["sentence"])
     head_sub = page.evaluate(HEAD)
-    fit = page.evaluate(FIT)
-    print(tag, "FIT:", json.dumps(fit, ensure_ascii=False))
+    fit_r, fit_c = fit_of("reach"), fit_of("compare")
+    use_tab(page, "reach")
+    print(tag, "FIT（届く施設）:", json.dumps(fit_r, ensure_ascii=False))
+    print(tag, "FIT（区内全体との比較）:", json.dumps(fit_c, ensure_ascii=False))
     shot("4-shinonome-10")
     page.screenshot(path=SHOTS + f"{tag}-4b-panel.png", clip=page.evaluate("(() => { const r = document.getElementById('panel').getBoundingClientRect(); return {x: r.left, y: Math.max(0, r.top), width: r.width, height: Math.min(r.height, window.innerHeight - Math.max(0, r.top))}; })()")) if not mobile else None
 
@@ -1204,26 +1295,35 @@ def run(p, w, h, tag, full):
     ok(f"{tag} 見出しの数字：同じ大きさ（{head_ov['fontSize']}px）・同じ太さで、大きい", head_ov["fontSize"] == head_sub["fontSize"] and head_ov["fontWeight"] == head_sub["fontWeight"] and head_ov["fontSize"] >= 48 and abs(head_ov["height"] - head_sub["height"]) < 0.5, (head_ov, head_sub))
 
     if not mobile:
-        v0, v1 = fit["visibleTop"], fit["visibleBottom"]
-        names = ["headline-figure", "sec-circle", "legend", "subj-compare", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "sec-filter", "last-chip"]
+        # パネルの整理：タブごとに、中身の下端が、スクロールせずにパネルの表示範囲に入る（1600×900 と 1280×720）
+        v1 = fit_r["visibleBottom"]
+        names_r = ["headline-figure", "sec-circle", "panel-tabs", "sec-filter", "last-chip"]
+        names_c = ["headline-figure", "sec-circle", "panel-tabs", "compare-target", "compare-basis", "compare-age", "subj-compare", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "compare-note"]
+        bad_r = {k: round(fit_r["items"][k]["bottom"], 1) for k in names_r if k in fit_r["items"] and not (fit_r["items"][k]["bottom"] <= v1 + 0.5)}
+        bad_c = {k: round(fit_c["items"][k]["bottom"], 1) for k in names_c if k in fit_c["items"] and not (fit_c["items"][k]["bottom"] <= v1 + 0.5)}
+        ok(f"{tag} 東雲一丁目・10分・「届く施設」：見出し・円との比較・タブ・絞り込み・一覧の枠の下端が、スクロールせずにパネルの表示範囲（〜{v1:.0f}）に入る",
+           not bad_r and all(k in fit_r["items"] for k in names_r) and fit_r["scrollTop"] == 0 and fit_r["panelScrollHeight"] <= fit_r["panelClientHeight"] + 1 and fit_r["list"] and fit_r["list"]["bottom"] <= v1 + 0.5,
+           (bad_r, fit_r["panelScrollHeight"], fit_r["panelClientHeight"], fit_r["list"]))
+        ok(f"{tag} 東雲一丁目・10分・「区内全体との比較」：見出し・円との比較・タブ・対象の行・基準と年代・文・図（目盛りと単位）・前提の1行の下端が、スクロールせずにパネルの表示範囲（〜{v1:.0f}）に入る",
+           not bad_c and all(k in fit_c["items"] for k in names_c) and fit_c["scrollTop"] == 0 and fit_c["panelScrollHeight"] <= fit_c["panelClientHeight"] + 1,
+           (bad_c, [k for k in names_c if k not in fit_c["items"]], fit_c["panelScrollHeight"], fit_c["panelClientHeight"]))
+        ok(f"{tag} 届く施設の一覧が 2 件以上、枠の中に全体が見える（{fit_r['liVisible']} 件）", fit_r["liVisible"] >= 2, fit_r["liVisible"])
+        ok(f"{tag} 年代のボタン（基準の下）も、スクロールせずにパネルの表示範囲に入る", "compare-age" in fit_c["items"] and fit_c["items"]["compare-age"]["bottom"] <= v1 + 0.5 and fit_c["items"]["compare-age"]["top"] >= fit_c["items"]["compare-basis"]["bottom"] - 0.5, (fit_c["items"].get("compare-age"), fit_c["items"].get("compare-basis")))
         if h >= 900:
-            bad = {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"] and not (fit["items"][k]["bottom"] <= v1 + 0.5)}
-            ok(f"{tag} 東雲一丁目・10分：見出し・円との比較・区内全体との比較（文・図・目盛り）・絞り込みの下端が、スクロールせずにパネルの表示範囲（〜{v1:.0f}）に入る",
-               not bad and all(k in fit["items"] for k in names) and fit["scrollTop"] == 0, (bad, {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"]}))
-            ok(f"{tag} 届く施設の一覧が 2 件以上、枠の中に全体が見える（{fit['liVisible']} 件）", fit["liVisible"] >= 2, fit["liVisible"])
-            ok(f"{tag} 年代のボタン（基準の下の1行）も、スクロールせずにパネルの表示範囲に入る", "compare-age" in fit["items"] and fit["items"]["compare-age"]["bottom"] <= v1 + 0.5 and fit["items"]["compare-age"]["top"] >= fit["items"]["compare-basis"]["bottom"] - 0.5, (fit["items"].get("compare-age"), fit["items"].get("compare-basis")))
-            ok(f"{tag} 絞り込みのボタンは 3〜4 行（{fit['chipRows']} 行）", 3 <= fit["chipRows"] <= 4, fit["chipRows"])
-            ok(f"{tag} 一覧の枠がパネルの残りの高さにある（上端 {fit['list']['top']:.0f} 〜 下端 {fit['list']['bottom']:.0f}）", fit["list"] and fit["list"]["top"] < v1 - 60 and fit["list"]["bottom"] <= v1 + 0.5, fit["list"])
-            ok(f"{tag} パネルの順：見出し → 円 → 区内全体 → 絞り込み → 一覧", (fit["items"]["headline-figure"]["bottom"] <= fit["items"]["sec-circle"]["top"] + 0.5 <= fit["items"]["subj-compare"]["top"] + 1 and fit["items"]["subj-compare"]["bottom"] <= fit["items"]["sec-filter"]["top"] + 0.5 and fit["items"]["sec-filter"]["bottom"] <= fit["list"]["top"] + 0.5), fit["items"])
-        else:
-            print(tag, "（高さ 900 未満：スクロールなしの条件は 1600×900 で確認。ここはパネルのスクロールで全体が読める）", fit["panelScrollHeight"], fit["panelClientHeight"])
+            ok(f"{tag} 絞り込みのボタンは 3〜4 行（{fit_r['chipRows']} 行）", 3 <= fit_r["chipRows"] <= 4, fit_r["chipRows"])
+            ok(f"{tag} 一覧の枠がパネルの残りの高さにある（上端 {fit_r['list']['top']:.0f} 〜 下端 {fit_r['list']['bottom']:.0f}）", fit_r["list"] and fit_r["list"]["top"] < v1 - 60 and fit_r["list"]["bottom"] <= v1 + 0.5, fit_r["list"])
+        ir, ic = fit_r["items"], fit_c["items"]
+        ok(f"{tag} パネルの順：見出しの数字と円との比較 → タブ → 「届く施設」は 絞り込み → 一覧、「区内全体との比較」は 対象の行 → 比較",
+           ir["headline-figure"]["bottom"] <= ir["sec-circle"]["top"] + 0.5 and ir["sec-circle"]["bottom"] <= ir["panel-tabs"]["top"] + 0.5 and ir["panel-tabs"]["bottom"] <= ir["sec-filter"]["top"] + 0.5
+           and ir["sec-filter"]["bottom"] <= fit_r["list"]["top"] + 0.5
+           and ic["panel-tabs"]["bottom"] <= ic["compare-target"]["top"] + 0.5 and ic["compare-target"]["bottom"] <= ic["subj-compare"]["top"] + 0.5, (ir, ic))
         c = page.evaluate(CHART)
         ok(f"{tag} 図の大きさ：高さ {c['svgHeight']:.0f}px（150px 前後）、幅 {c['svgWidth']:.0f}px", 140 <= c["svgHeight"] <= 200, c["svgHeight"])
     check_chart("東雲一丁目・10分", r)
     if full:
         # 数字・文の大きさ
         f = page.evaluate(FONTS)
-        ok(f"{tag} 文字の大きさ：円との比較・凡例・文・一覧は 16px 以上（凡例 {f['legend']}px）", min(f["lead"], f["sentence"] + 0, f["circle"], f["legend"], f["listItem"], f["presets"], f["chips"], f["barHint"]) >= 16 or f["sentence"] >= 16, f)
+        ok(f"{tag} 文字の大きさ：円との比較・文・一覧は 16px 以上、地図の左下の凡例は 14px 以上（凡例 {f['legend']}px）", min(f["lead"], f["sentence"] + 0, f["circle"], f["listItem"], f["presets"], f["chips"], f["barHint"]) >= 16 and f["legend"] >= 14, f)
         ok(f"{tag} 文字の大きさ：すべてのボタンの文字が 16px 以上", f["allButtonsMin"] >= 16, f["allButtonsMin"])
         # 道の線
         rd = page.evaluate("""() => { const e = document.querySelector('path.walk-roads'), cs = getComputedStyle(e); return { w: parseFloat(cs.strokeWidth), o: parseFloat(cs.strokeOpacity), c: cs.stroke }; }""")
@@ -1532,36 +1632,40 @@ def run(p, w, h, tag, full):
                     settle(70)
                     n += 1
                     s_ = st()
-                    fit_ = page.evaluate(FIT)
-                    v1_ = fit_["visibleBottom"]
+                    fit_r_, fit_c_ = fit_of("reach"), fit_of("compare")
+                    v1_ = fit_c_["visibleBottom"]
                     reach_ = int(s_["num"])
-                    names_ = ["headline-figure", "sec-circle", "legend", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "compare-note", "sec-filter", "last-chip"]
-                    over = {k: round(fit_["items"][k]["bottom"], 1) for k in names_ if k in fit_["items"] and fit_["items"][k]["bottom"] > v1_ + 0.5}
-                    miss = [k for k in names_ if k not in fit_["items"]]
-                    L_ = page.evaluate(LISTCHK)
-                    nl = page.evaluate(NOTELAY)
+                    names_c_ = ["headline-figure", "sec-circle", "panel-tabs", "compare-target", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "compare-note"]
+                    names_r_ = ["headline-figure", "sec-circle", "panel-tabs", "sec-filter", "last-chip"]
+                    over = {k: round(f_["items"][k]["bottom"], 1) for f_, ns_ in ((fit_c_, names_c_), (fit_r_, names_r_)) for k in ns_ if k in f_["items"] and f_["items"][k]["bottom"] > v1_ + 0.5}
+                    miss = [k for f_, ns_ in ((fit_c_, names_c_), (fit_r_, names_r_)) for k in ns_ if k not in f_["items"]]
+                    use_tab(page, "reach")
+                    L_ = page.raw_evaluate(LISTCHK)
+                    use_tab(page, "compare")
+                    nl = page.raw_evaluate(NOTELAY)
                     problems = []
                     if over or miss:
                         problems.append(("下端", over, miss))
-                    if fit_["scrollTop"] != 0 or fit_["panelScrollHeight"] > fit_["panelClientHeight"] + 1:
-                        problems.append(("パネルがスクロールする", fit_["panelScrollHeight"], fit_["panelClientHeight"]))
+                    for nm_t, f_ in (("届く施設", fit_r_), ("区内全体との比較", fit_c_)):
+                        if f_["scrollTop"] != 0 or f_["panelScrollHeight"] > f_["panelClientHeight"] + 1:
+                            problems.append(("パネルがスクロールする（" + nm_t + "）", f_["panelScrollHeight"], f_["panelClientHeight"]))
                     if s_["listItems"] != reach_:
                         problems.append(("一覧の件数", s_["listItems"], reach_))
                     if reach_ >= 2:
                         two_plus += 1
-                        if fit_["liVisible"] < 2 or fit_["list"]["bottom"] > v1_ + 0.5:
-                            problems.append(("一覧が2件見えない", fit_["liVisible"], fit_["list"]))
+                        if fit_r_["liVisible"] < 2 or fit_r_["list"]["bottom"] > v1_ + 0.5:
+                            problems.append(("一覧が2件見えない", fit_r_["liVisible"], fit_r_["list"]))
                     if reach_ >= 1 and L_ and L_["maxLiH"] > L_["lh"] + 8 + 1.5:
                         problems.append(("一覧が1件1行でない", L_["maxLiH"]))
                     if not nl or nl["lines"] != 1 or nl["h"] >= nl["lh"] * 1.5:
                         problems.append(("注記が1行でない", nl))
-                    tops.setdefault((nm, mins), []).append(round(fit_["items"]["filter-h"]["top"], 1))
+                    tops.setdefault((nm, mins), []).append(round(fit_c_["items"]["compare-target"]["top"], 1))
                     if problems:
                         bad.append((nm, mins, key, problems))
         flat = {k: v for k, v in tops.items() if len(set(v)) != 1}
-        ok(f"{tag} 1600×900：9 地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= {n} 通りすべてで、パネルがスクロールせず、見出し〜絞り込みの下端が表示範囲に入り、"
+        ok(f"{tag} 1600×900：9 地点 × 5・10・15分 × 年代（全年齢・15歳未満・うち75歳以上）= {n} 通りすべてで、どちらのタブでもパネルがスクロールせず、見出し〜タブの中身の下端が表示範囲に入り、"
            f"届く施設が 2 件以上（{two_plus} 通り）なら一覧の枠の中に 2 件以上が全体で見え、一覧は1件1行、注記は1行", n == 81 and not bad, bad[:3])
-        ok(f"{tag} 1600×900：同じ地点・分数なら、年代を切り替えても絞り込みの見出しの上端が変わらない（{len(tops)} 組）", not flat, flat)
+        ok(f"{tag} 1600×900：同じ地点・分数なら、年代を切り替えても「区内全体との比較」の先頭の行（対象）の上端が変わらない（{len(tops)} 組）", not flat, flat)
         print(f"MATRIX {tag} {n} 通り、問題 {len(bad)} 件、届く施設 2 件以上 {two_plus} 通り")
 
     def check_age(label, r, shot_name=None, fit_check=False, ages=AGES, shot_keys=("u15", "a15_64", "a65", "a75")):
@@ -1587,16 +1691,18 @@ def run(p, w, h, tag, full):
             ofl = overflow()
             ok(f"{tag} {lab}：はみ出し・重なりなし", not ofl["bad"] and ofl["doc"]["sw"] <= ofl["doc"]["vw"], json.dumps(ofl["bad"], ensure_ascii=False)[:300])
             if fit_check:
-                fit = page.evaluate(FIT)
+                fit = fit_of("compare")
                 v1 = fit["visibleBottom"]
-                names = ["headline-figure", "sec-circle", "legend", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "sec-filter", "last-chip"]
-                names.append("compare-note")
+                names = ["headline-figure", "sec-circle", "panel-tabs", "compare-target", "subj-compare", "compare-basis", "compare-age", "compare-sentence", "compare-svg", "compare-svg-text-max-bottom", "compare-note"]
                 bad = {k: round(fit["items"][k]["bottom"], 1) for k in names if k in fit["items"] and not (fit["items"][k]["bottom"] <= v1 + 0.5)}
                 missing = [k for k in names if k not in fit["items"]]
-                ok(f"{tag} {lab}：見出し・円との比較・区内全体との比較（基準と年代、文、図の横軸の目盛り、注記）・絞り込みが、スクロールせずにパネルの表示範囲（〜" + f"{v1:.0f}" + "）に入る",
+                ok(f"{tag} {lab}：見出し・円との比較・タブ・「区内全体との比較」（対象の行、基準と年代、文、図の横軸の目盛り、注記）が、スクロールせずにパネルの表示範囲（〜" + f"{v1:.0f}" + "）に入る",
                    not bad and not missing and fit["scrollTop"] == 0 and fit["panelScrollHeight"] <= fit["panelClientHeight"] + 1, (bad, missing, fit["scrollTop"], fit["panelScrollHeight"], fit["panelClientHeight"]))
                 if r["reach"] >= 2:
-                    ok(f"{tag} {lab}：届く施設の一覧が 2 件以上、枠の中に全体が見える（{fit['liVisible']} 件、一覧の枠 {fit['list']['top']:.0f}〜{fit['list']['bottom']:.0f}）", fit["liVisible"] >= 2 and fit["list"]["bottom"] <= v1 + 0.5, (fit["liVisible"], fit["list"]))
+                    fit_l = fit_of("reach")
+                    ok(f"{tag} {lab}：「届く施設」のタブで、一覧が 2 件以上、枠の中に全体が見える（{fit_l['liVisible']} 件、一覧の枠 {fit_l['list']['top']:.0f}〜{fit_l['list']['bottom']:.0f}）、パネルはスクロールしない",
+                       fit_l["liVisible"] >= 2 and fit_l["list"]["bottom"] <= v1 + 0.5 and fit_l["panelScrollHeight"] <= fit_l["panelClientHeight"] + 1, (fit_l["liVisible"], fit_l["list"]))
+                    use_tab(page, "compare")
             if shot_name and key in shot_keys:
                 if mobile:
                     page.evaluate("document.getElementById('subj-compare').scrollIntoView({block: 'start'})"); settle(300)
@@ -1697,9 +1803,9 @@ def run(p, w, h, tag, full):
     Lm = check_list_lines("南砂二丁目・10分・15歳未満")
     if not mobile:
         ok(f"{tag} 南砂二丁目・10分・15歳未満：先頭の施設名「{Lm['firstText']}」は長く、一覧で省略される（1行のまま）", Lm["firstTrunc"], Lm["firstText"])
-        fm_ = page.evaluate(FIT)
-        ok(f"{tag} 南砂二丁目・10分・15歳未満：一覧の枠の中に 2 件以上が全体で見える（{fm_['liVisible']} 件）" + ("。パネルはスクロールしない" if h >= 900 else ""),
-           fm_["liVisible"] >= 2 and (h < 900 or (fm_["panelScrollHeight"] <= fm_["panelClientHeight"] + 1 and fm_["scrollTop"] == 0 and fm_["list"]["bottom"] <= fm_["visibleBottom"] + 0.5)), fm_)
+        fm_ = fit_of("reach")
+        ok(f"{tag} 南砂二丁目・10分・15歳未満：「届く施設」のタブで、一覧の枠の中に 2 件以上が全体で見える（{fm_['liVisible']} 件）。パネルはスクロールしない",
+           fm_["liVisible"] >= 2 and fm_["panelScrollHeight"] <= fm_["panelClientHeight"] + 1 and fm_["scrollTop"] == 0 and fm_["list"]["bottom"] <= fm_["visibleBottom"] + 0.5, fm_)
     shot("23-minamisuna-10-u15")
     # 地点から届く施設の内訳（南砂二丁目）：大区分ごとの小区分と件数
     exp_m = {c: subs_from_ref(rm, c) for c in CATS_BY_COUNT}
@@ -1766,12 +1872,15 @@ def run(p, w, h, tag, full):
     s = st()
     ok(f"{tag} 15分：見出し・文 = REF（{r15['reach']} 施設）", s["num"] == str(r15["reach"]) and s["sentence"] == expected_sentence(r15, "pop"), (s["num"], s["sentence"]))
     check_chart("東雲一丁目・15分", r15)
-    fit = page.evaluate(FIT)
+    fit = fit_of("reach")
     if not mobile:
-        ok(f"{tag} 15分：一覧だけがスクロールする（一覧 {fit['listUl']['sh']} / {fit['listUl']['ch']}、overflow-y {fit['listUl']['oy']}）" + ("、パネルはスクロールしない" if h >= 900 else ""),
-           fit["listUl"]["oy"] == "auto" and fit["listUl"]["sh"] > fit["listUl"]["ch"] and (h < 900 or fit["panelScrollHeight"] <= fit["panelClientHeight"] + 1), fit)
-        if h >= 900:
-            ok(f"{tag} 15分：区内全体との比較・絞り込みの下端もパネルの表示範囲に入る", fit["items"]["sec-filter"]["bottom"] <= fit["visibleBottom"] + 0.5 and fit["items"]["compare-svg-text-max-bottom"]["bottom"] <= fit["visibleBottom"] + 0.5, fit["items"])
+        ok(f"{tag} 15分：一覧だけがスクロールする（一覧 {fit['listUl']['sh']} / {fit['listUl']['ch']}、overflow-y {fit['listUl']['oy']}）、パネルはスクロールしない",
+           fit["listUl"]["oy"] == "auto" and fit["listUl"]["sh"] > fit["listUl"]["ch"] and fit["panelScrollHeight"] <= fit["panelClientHeight"] + 1, fit)
+        fit_c15 = fit_of("compare")
+        ok(f"{tag} 15分：「届く施設」の絞り込みと、「区内全体との比較」の図の下端もパネルの表示範囲に入る（パネルはスクロールしない）",
+           fit["items"]["sec-filter"]["bottom"] <= fit["visibleBottom"] + 0.5 and fit_c15["items"]["compare-svg-text-max-bottom"]["bottom"] <= fit_c15["visibleBottom"] + 0.5
+           and fit_c15["panelScrollHeight"] <= fit_c15["panelClientHeight"] + 1, (fit["items"], fit_c15["items"]))
+        use_tab(page, "reach")
     shot("9-shinonome-15")
     pick_preset("東雲一丁目", 10)
 
@@ -1834,7 +1943,7 @@ def run(p, w, h, tag, full):
     page.evaluate("KotoApp.setPoint({lon: 139.780, lat: 35.595, preset: null}, {switchToSubjective: true})")
     settle(1100)
     s = st()
-    ok(f"{tag} 道なし：案内文がパネルの見出しの位置に出る、比較・一覧は出ない", s["msg"] == "この近くに歩ける道のデータがありません" and not s["compareVisible"] and not s["listVisible"] and not s["circleVisible"], s["msg"])
+    ok(f"{tag} 道なし：案内文がパネルの見出しの位置に出る、タブ・比較・一覧・凡例は出ない", s["msg"] == "この近くに歩ける道のデータがありません" and not s["compareVisible"] and not s["listVisible"] and not s["circleVisible"] and not s["tabsVisible"] and s["legend"] is None, (s["msg"], s["tabsVisible"], s["legend"]))
     ok(f"{tag} 道なし：REF でも候補ノードなし、円は描き、緑・白抜き・道はなし", ref(139.780, 35.595, 10)["noRoad"] and s["circlePath"] == 1 and s["dotsReached"] == 0 and s["dotsHollow"] == 0 and s["roadPath"] == 0)
     ok(f"{tag} 道なし（海上）：地点のラベルは「選んだ地点」", page.evaluate("document.querySelector('.marker .marker-label').textContent") == "選んだ地点")
     shot("11-no-road")
@@ -1877,7 +1986,7 @@ def run(p, w, h, tag, full):
 
 
 def run_md(p):
-    """1280×720：見た目（はみ出し・重なり）と、見出しの位置の確認。パネルはスクロールで全体を読める。"""
+    """1280×720：見た目（はみ出し・重なり）と、見出しの位置の確認。パネルは、タブごとに、縦スクロールなしに収まる。"""
     tag = "md"
     b, page, reqs = open_page(p, 1280, 720, tag)
     settle = lambda ms=1000: page.wait_for_timeout(ms)
@@ -1913,13 +2022,20 @@ def run_md(p):
     ok(f"{tag} 見出しの数字：俯瞰と主観で同じ位置・同じ大きさ", abs(head_ov["numTop"] - head_sub["numTop"]) < 0.5 and abs(head_ov["numLeft"] - head_sub["numLeft"]) < 0.5 and head_ov["fontSize"] == head_sub["fontSize"], (head_ov, head_sub))
     ofl = overflow()
     ok(f"{tag} 東雲一丁目・10分：はみ出しなし", not ofl["bad"], ofl["bad"])
-    fit = page.evaluate(FIT)
-    print(tag, "FIT: パネルの高さ", fit["panelClientHeight"], "中身", fit["panelScrollHeight"])
+    for tb, label in (("reach", "届く施設"), ("compare", "区内全体との比較")):
+        use_tab(page, tb)
+        fit = page.raw_evaluate(FIT)
+        print(tag, "FIT（%s）: パネルの高さ" % label, fit["panelClientHeight"], "中身", fit["panelScrollHeight"])
+        v1 = fit["visibleBottom"]
+        last = {"reach": ["sec-filter", "last-chip"], "compare": ["subj-compare", "compare-svg-text-max-bottom", "compare-note"]}[tb]
+        ok(f"{tag} 東雲一丁目・10分・「{label}」：パネルが縦スクロールなしに収まる（中身 {fit['panelScrollHeight']} / 枠 {fit['panelClientHeight']}）、{'・'.join(last)} の下端が表示範囲（〜{v1:.0f}）に入る",
+           fit["panelScrollHeight"] <= fit["panelClientHeight"] + 1 and all(k in fit["items"] and fit["items"][k]["bottom"] <= v1 + 0.5 for k in last), (fit["items"], fit["panelScrollHeight"], fit["panelClientHeight"]))
+        if tb == "reach":
+            ok(f"{tag} 東雲一丁目・10分・「届く施設」：一覧が 2 件以上、枠の中に全体が見える（{fit['liVisible']} 件）", fit["liVisible"] >= 2, fit["liVisible"])
+            print(f"LIST {tag} 東雲一丁目・10分：一覧が見える行数 {fit['liVisible']}")
     c = page.evaluate(CHART)
     ok(f"{tag} 図の文字どうしが重ならない", not c["overlaps"], c["overlaps"])
-    page.evaluate("document.getElementById('panel').scrollTop = document.getElementById('panel').scrollHeight"); settle(300)
-    shot("3b-panel-scrolled")
-    page.evaluate("document.getElementById('panel').scrollTop = 0")
+    shot("3b-panel-compare")      # パネルはスクロールしない（上で確認）。最後に選んだタブ（区内全体との比較）の状態
     # 年代：ボタン 5 つが基準の下に並び、選ぶと文・図・縦軸の名前・注記が変わる（はみ出し・重なりなし）
     ui = page.evaluate(READ)
     ok(f"{tag} 年代：ボタンの文字が「全年齢」「15歳未満」「15〜64歳」「65歳以上」「うち75歳以上」、既定は全年齢（注記は人口・全年齢の文言）", ui["ageVisible"] and ui["ageLabels"] == ["全年齢", "15歳未満", "15〜64歳", "65歳以上", "うち75歳以上"] and ui["agePressed"] == ["all"] and ui["note"] == NOTE_POP_ALL, ui["ageLabels"])
@@ -1932,9 +2048,6 @@ def run_md(p):
            ui["sentence"].startswith(who + "の ") and who + "の割合（%）" in c["titles"] and ui["note"] == NOTE_POP_AGE and not c["overlaps"] and not ofl["bad"], (ui["sentence"], c["titles"], ui["note"], c["overlaps"], ofl["bad"]))
         if key in ("u15", "a75"):
             shot(f"3c-age-{key}")
-            page.evaluate("document.getElementById('panel').scrollTop = document.getElementById('panel').scrollHeight"); settle(200)
-            shot(f"3d-age-{key}-panel-scrolled")
-            page.evaluate("document.getElementById('panel').scrollTop = 0")
     page.click("#compare-age button[data-age='all']"); settle(300)
     # 操作の帯、図の下の注記、縦軸の名前、一覧の1件1行、基準と年代を切り替えても動かないこと
     bb = page.evaluate(BARCHK)
@@ -1969,6 +2082,327 @@ def run_md(p):
     ok(f"{tag} 外部サーバーへの通信なし", not ext, ext)
     b.close()
 
+
+
+# ---------------------------------------------------------------- パネルの整理（主観視点と町丁目の比較。notes/ui-spec.md「パネルの整理」）
+
+# 表示しているパネルの直下のまとまり、区切りの線、見出しの文字
+PANEL_ORG = """() => {
+  const q = (s) => document.querySelector(s);
+  const vis = (e) => !!e && !e.hidden && !e.closest('[hidden]') && getComputedStyle(e).display !== 'none';
+  const R = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height }; };
+  const panel = q('#panel');
+  const kids = [...panel.children].filter(vis);
+  // 区切りの線：横の線だけの枠（上か下だけに線がある）を持つ、ボタン・折りたたみの見出し行・一覧の行・図でない要素
+  const lines = [];
+  for (const e of panel.querySelectorAll('*')) {
+    if (!vis(e) || e.closest('svg') || e.closest('.reach-list, .blocks-ul') || e.closest('button, summary')) continue;
+    const cs = getComputedStyle(e);
+    const w = (side) => (cs['border' + side + 'Style'] !== 'none' && cs['border' + side + 'Style'] !== 'hidden' ? parseFloat(cs['border' + side + 'Width']) : 0);
+    if ((w('Top') > 0 || w('Bottom') > 0) && w('Left') === 0 && w('Right') === 0) lines.push((e.id || e.className || e.tagName) + ':' + (w('Top') ? 'top' : 'bottom'));
+  }
+  const fs = (s) => { const e = q(s); return e ? { fs: parseFloat(getComputedStyle(e).fontSize), fw: parseInt(getComputedStyle(e).fontWeight, 10), color: getComputedStyle(e).color } : null; };
+  const noteFs = (s) => { const e = q(s); return e ? { fs: parseFloat(getComputedStyle(e).fontSize), color: getComputedStyle(e).color, text: e.textContent } : null; };
+  return { kids: kids.map((e) => e.id || e.tagName), rects: Object.fromEntries(kids.map((e) => [e.id || e.tagName, R(e)])), lines,
+    scroll: { sh: panel.scrollHeight, ch: panel.clientHeight },
+    inkGray: getComputedStyle(document.documentElement).getPropertyValue('--ink-3').trim(),
+    h2: { filter: fs('#filter-h'), list: fs('#subj-list h2'), blocks: fs('#blocks-list-h') },
+    note: { filter: noteFs('#filter-note'), list: noteFs('#subj-list .h-note') } };
+}"""
+
+# 地図の左下の凡例：位置、文字、地図の上のものとの重なり
+LEGEND_CHK = """() => {
+  const q = (s) => document.querySelector(s);
+  const box = q('#subj-legend'), map = q('#map');
+  if (!box) return null;
+  const visible = !box.hidden && !box.closest('[hidden]') && getComputedStyle(box).display !== 'none';
+  const b = box.getBoundingClientRect(), m = map.getBoundingClientRect();
+  const lis = [...box.querySelectorAll('li')];
+  const hit = (a, r) => !(a.right <= r.left || a.left >= r.right || a.bottom <= r.top || a.top >= r.bottom);
+  const out = { visible, inMap: map.contains(box), inPanel: !!q('#panel').querySelector('#subj-legend'), texts: lis.map((e) => e.textContent.trim()),
+    fsMin: Math.min(...[...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.trim()).map((e) => parseFloat(getComputedStyle(e).fontSize))),
+    bg: getComputedStyle(box).backgroundColor, border: getComputedStyle(box).borderTopWidth + ' ' + getComputedStyle(box).borderTopStyle, pos: getComputedStyle(box).position,
+    left: b.left - m.left, bottom: m.bottom - b.bottom, below: b.top - m.bottom, top: b.top, mapBottom: m.bottom, w: b.width, h: b.height,
+    rowTops: [...new Set(lis.map((e) => Math.round(e.getBoundingClientRect().top)))].length, nItems: lis.length,
+    sourceTop: q('#source').getBoundingClientRect().top, nextIsSource: box.nextElementSibling === q('#source') };
+  if (visible && out.inMap) {
+    // 地点の印と円（破線を 400 点で見る）と、届く施設・円の中の施設の点を、凡例が隠していないか
+    const hits = [];
+    const ring = q('.marker-ring'); if (ring && hit(b, ring.getBoundingClientRect())) hits.push('地点の印');
+    const circ = q('.subj-circle');
+    if (circ) { const svg = q('#map-svg'), ctm = circ.getScreenCTM(), pt = svg.createSVGPoint(); const L = circ.getTotalLength();
+      for (let i = 0; i < 400; i++) { const p = circ.getPointAtLength(L * i / 400); pt.x = p.x; pt.y = p.y; const sp = pt.matrixTransform(ctm);
+        if (sp.x >= b.left - 2 && sp.x <= b.right + 2 && sp.y >= b.top - 2 && sp.y <= b.bottom + 2) { hits.push('円'); break; } } }
+    const dots = [...document.querySelectorAll('#layer-subjective circle.subj-dot')].filter((c) => hit(b, c.getBoundingClientRect())).length;
+    if (dots) hits.push('施設の点 ' + dots);
+    out.hits = hits;
+    out.zoomHit = [...document.querySelectorAll('.zoom-ctl button')].some((e) => hit(b, e.getBoundingClientRect()));
+  }
+  return out;
+}"""
+
+BLOCK_ROWS = """() => { const ul = document.getElementById('blocks-ul'); const u = ul.getBoundingClientRect(); let n = 0;
+  for (const li of ul.querySelectorAll('li')) { if (!li.querySelector('.block-row')) continue; const r = li.getBoundingClientRect(); if (r.top >= u.top - 0.5 && r.bottom <= u.bottom + 0.5) n++; }
+  return n; }"""
+
+
+def expected_target(selected):
+    """「対象：…」の行（仕様の書き方を、アプリとは別に書いたもの）。selected = 選んでいる大区分の名前"""
+    total = len(CATS_BY_COUNT)
+    chosen = [c for c in CATS_BY_COUNT if c in selected]
+    if len(chosen) == total:
+        return "対象：%d 大区分すべて" % total
+    t = "対象：%d 大区分のうち %d" % (total, len(chosen))
+    if chosen:
+        t += "（" + "、".join(chosen[:3]) + ("ほか" if len(chosen) > 3 else "") + "）"
+    return t
+
+
+def check_panel(p, w, h, tag):
+    """パネルの整理（notes/ui-spec.md「パネルの整理」）の各文の確認と、notes/shots8/ のスクリーンショット。
+    w, h = 1600×900・1280×720・390×844。画面の操作（タブのクリック・矢印キー・折りたたみ）は、ここでは実際に行う。"""
+    b, page, reqs = open_page(p, w, h, tag)
+    mobile = w < 800
+    ev = page.raw_evaluate                       # タブを自動で切り替えない読み取り
+    settle = lambda ms=800: page.wait_for_timeout(ms)
+    shot = lambda name, **kw: page.screenshot(path=SHOTS8 + f"{tag}-{name}.png", **kw)
+    full = {"full_page": True} if mobile else {}
+    state = lambda: ev("({view: KotoApp.state.view, tab: KotoApp.state.panelTab, point: KotoApp.state.point, minutes: KotoApp.state.minutes})")
+    tab_ui = lambda: ev("""() => ({ sel: [...document.querySelectorAll('#panel-tabs [role=tab]')].map((t) => t.getAttribute('aria-selected')),
+      tabindex: [...document.querySelectorAll('#panel-tabs [role=tab]')].map((t) => t.tabIndex),
+      reach: !document.getElementById('ppanel-reach').hidden, compare: !document.getElementById('ppanel-compare').hidden,
+      focus: document.activeElement && document.activeElement.id })""")
+    set_cats = lambda names: ev("(n) => KotoApp.setState({cats: new Set(n)})", names)
+    all_cats = lambda: ev("KotoApp.setState({cats: new Set(KotoApp.data.catList.map((c) => c.name))})")
+    org = lambda: ev(PANEL_ORG)
+    gap = lambda o, a, b_: o["rects"][b_]["top"] - o["rects"][a]["bottom"]
+
+    # ================= 俯瞰視点（変えていない）
+    page.keyboard.press("1"); settle(500)
+    o = org()
+    ok(f"{tag} パネルの整理：俯瞰視点のパネルは 見出しの数字 → 絞り込み → 案内 のまま（タブ・折りたたみなし）、凡例は出ない",
+       o["kids"] == ["sec-headline", "sec-filter", "sec-note"] and ev("document.getElementById('panel-tabs').hidden") and ev("document.getElementById('subj-legend').hidden"), o["kids"])
+    shot("6-overview", **full)
+
+    # ================= 主観視点：地点が未選択
+    page.keyboard.press("2"); settle(800)
+    o = org()
+    ok(f"{tag} 主観視点・地点が未選択：見出しの位置の案内だけを出し（円との比較・タブ・タブの中身・凡例は出さない）、絞り込み（区全体の件数。地図に全施設を薄く出すときにも使う）はパネル直下に残る",
+       o["kids"] == ["sec-headline", "sec-filter"] and ev("document.getElementById('headline-msg').textContent.trim()") == "地図をクリックするか、上の地点を選んでください"
+       and ev("document.getElementById('panel-tabs').hidden && document.getElementById('sec-circle').hidden") and ev("document.getElementById('subj-legend').hidden") and ev("document.getElementById('filter-note').textContent") == "（区全体の件数）", o["kids"])
+    shot("3-subj-no-point", **full)
+
+    # ================= 主観視点：東雲一丁目・10分
+    page.click("#subj-minute-btns button:has-text('10分')")
+    page.click("#subj-presets button:has-text('東雲一丁目')"); settle(1300)
+    st = state()
+    t = ev("""() => { const tl = document.getElementById('panel-tabs'), tabs = [...tl.querySelectorAll('[role=tab]')];
+      return { role: tl.getAttribute('role'), tag: tl.tagName, n: tabs.length, ids: tabs.map((x) => x.id), texts: tabs.map((x) => x.textContent.trim()), controls: tabs.map((x) => x.getAttribute('aria-controls')),
+        panels: tabs.map((x) => { const pn = document.getElementById(x.getAttribute('aria-controls')); return pn ? [pn.getAttribute('role'), pn.getAttribute('aria-labelledby')] : null; }),
+        vis: !tl.hidden, fs: Math.min(...tabs.map((x) => parseFloat(getComputedStyle(x).fontSize))) }; }""")
+    ok(f"{tag} タブ：<div role=tablist id=panel-tabs> に、role=tab が 2 つ（「届く施設」ptab-reach、「区内全体との比較」ptab-compare）、aria-controls が ppanel-reach・ppanel-compare（role=tabpanel、aria-labelledby で戻る）、文字 16px 以上",
+       t["role"] == "tablist" and t["tag"] == "DIV" and t["n"] == 2 and t["ids"] == ["ptab-reach", "ptab-compare"] and t["texts"] == ["届く施設", "区内全体との比較"]
+       and t["controls"] == ["ppanel-reach", "ppanel-compare"] and t["panels"] == [["tabpanel", "ptab-reach"], ["tabpanel", "ptab-compare"]] and t["vis"] and t["fs"] >= 16, t)
+    u = tab_ui()
+    ok(f"{tag} タブ：既定は「届く施設」（aria-selected が true のものだけが選ばれ、中身も「届く施設」だけ。選んでいるタブだけ tabindex 0）",
+       st["tab"] == "reach" and u["sel"] == ["true", "false"] and u["reach"] and not u["compare"] and u["tabindex"] == [0, -1], (st, u))
+    o = org()
+    ok(f"{tag} 主観視点のパネルは、見出しの数字と円との比較、タブ、選んでいるタブの中身の 3 つだけ（{o['kids']}）", o["kids"] == ["sec-headline", "panel-tabs", "ppanel-reach"] and ev("document.getElementById('sec-headline').contains(document.getElementById('sec-circle'))"), o["kids"])
+    inside = ev("""() => ({ reach: ['sec-filter', 'subj-list'].map((i) => document.getElementById('ppanel-reach').contains(document.getElementById(i))),
+      cmp: ['compare-target', 'subj-compare'].map((i) => document.getElementById('ppanel-compare').contains(document.getElementById(i))),
+      filterUnique: document.querySelectorAll('#sec-filter').length, circleLegend: document.querySelectorAll('#panel .legend, #panel #subj-legend, #sec-circle .legend-item').length })""")
+    ok(f"{tag} 「届く施設」の中身は 絞り込みと一覧、「区内全体との比較」の中身は 対象の行と比較。地図の記号の凡例はパネルにない", inside["reach"] == [True, True] and inside["cmp"] == [True, True] and inside["filterUnique"] == 1 and inside["circleLegend"] == 0, inside)
+    circ_txt = ev("document.getElementById('sec-circle').textContent.trim().replace(/\\s+/g, ' ')")
+    ok(f"{tag} 見出しの数字の下に、円との比較の文だけを置く（「直線距離 800 m の円の中には 26 施設。うち 17 施設は、道沿いでは10分で届かない」）", circ_txt == "直線距離 800 m の円の中には 26 施設。うち 17 施設は、道沿いでは10分で届かない", circ_txt)
+
+    # --- 変更前と同じ値（東雲一丁目・10分・全大区分）
+    num = ev("document.getElementById('headline-num').textContent")
+    use_tab(page, "compare")
+    sent = ev("document.getElementById('compare-sentence').textContent.trim().replace(/\\s+/g, ' ')")
+    use_tab(page, "reach")
+    ok(f"{tag} 変更前と同じ値：見出し 9、「区民の 9% は、ここより届く施設が少ない（同じ数は 2%）」", num == "9" and sent == "区民の 9% は、ここより届く施設が少ない（同じ数は 2%）", (num, sent))
+
+    # --- 余白と線（「届く施設」）
+    o = org()
+    g1, g2, g3 = gap(o, "sec-headline", "panel-tabs"), gap(o, "panel-tabs", "ppanel-reach"), (ev("document.getElementById('subj-list').getBoundingClientRect().top - document.getElementById('sec-filter').getBoundingClientRect().bottom"))
+    ok(f"{tag} 「届く施設」：まとまりの間（見出しの数字とタブ {g1:.0f}、タブと絞り込み {g2:.0f}、絞り込みと一覧 {g3:.0f}）が 20px 以上", min(g1, g2, g3) >= 20, (g1, g2, g3))
+    ok(f"{tag} 区切りの線は、見出しの数字の下の 1 本だけ（{o['lines']}）", o["lines"] == ["sec-headline:bottom"], o["lines"])
+    gray = o["inkGray"]
+    gr = tuple(int(gray[i:i + 2], 16) for i in (1, 3, 5))
+    def col(c):
+        return tuple(int(float(x)) for x in re.findall(r"[\d.]+", c)[:3])
+    okh = o["h2"]["filter"] and o["h2"]["list"] and o["h2"]["filter"]["fs"] == 16 and o["h2"]["list"]["fs"] == 16 and o["h2"]["filter"]["fw"] >= 600 and o["h2"]["list"]["fw"] >= 600
+    okn = o["note"]["filter"] and o["note"]["list"] and o["note"]["filter"]["fs"] == 14 and o["note"]["list"]["fs"] == 14 and col(o["note"]["filter"]["color"]) == gr and col(o["note"]["list"]["color"]) == gr
+    ok(f"{tag} まとまりの見出し（「施設の大区分」「届く施設の一覧」）は 16px の太字、補足（「（届く施設の内訳）」「（歩く分数の短い順・N 件）」）は 14px の灰色", okh and okn, o["h2"] | o["note"])
+    ok(f"{tag} 絞り込みの補足は「（届く施設の内訳）」", o["note"]["filter"]["text"] == "（届く施設の内訳）", o["note"]["filter"])
+    n_names = ev("[...document.querySelectorAll('#filter-list button.cat .name')].map((e) => e.textContent)")
+    ok(f"{tag} 大区分のボタンの並び（件数の多い順）は {len(CATS_BY_COUNT)} 種類で、「対象：…」の行の並びの前提と同じ", n_names == CATS_BY_COUNT, n_names)
+    if not mobile:
+        ok(f"{tag} 「届く施設」：パネルが縦スクロールなしに収まる（中身 {o['scroll']['sh']} / 枠 {o['scroll']['ch']}）", o["scroll"]["sh"] <= o["scroll"]["ch"] + 1, o["scroll"])
+        rows = ev(FIT)["liVisible"]
+        print(f"LIST {tag} 東雲一丁目・10分・「届く施設」：一覧が見える行数 {rows}")
+        ok(f"{tag} 「届く施設」：一覧が 2 件以上、全体が見える（{rows} 件）", rows >= 2, rows)
+    shot("1-subj-reach", **full)
+
+    # --- 地図の左下の凡例
+    lg = ev(LEGEND_CHK)
+    want_texts = ["歩いて届く", "円の中だが届かない", "歩いて届く道", "直線距離の円"]
+    ok(f"{tag} 凡例（#subj-legend）：歩いて届く／円の中だが届かない／歩いて届く道／直線距離の円の 4 つ、白い地に枠、文字 14px 以上（{lg['fsMin']}px）、パネルの中にはない",
+       lg["visible"] and lg["texts"] == want_texts and lg["fsMin"] >= 14 and not lg["inPanel"] and lg["bg"] in ("rgb(255, 255, 255)", "rgba(255, 255, 255, 0.94)") and lg["border"].startswith("1px solid"), lg)
+    if not mobile:
+        ok(f"{tag} 凡例：幅 800px 以上は、地図の左下に重ねる（地図の左端から {lg['left']:.0f}px、下端から {lg['bottom']:.0f}px）", lg["inMap"] and lg["pos"] == "absolute" and 0 <= lg["left"] <= 24 and 0 <= lg["bottom"] <= 24, lg)
+        ok(f"{tag} 凡例：地点の印・直線距離の円・届く施設と円の中の施設の点を隠さず、地図の左上のボタンにも重ならない（{lg.get('hits')}）", lg.get("hits") == [] and lg.get("zoomHit") is False, lg)
+        pl = ev(PLACES)
+        under = [x["name"] for x in pl["shown"] if not (x["r"] <= lg["left"] + pl["map"]["l"] - 0.5 or x["l"] >= pl["map"]["l"] + lg["left"] + lg["w"] + 0.5 or x["b"] <= pl["map"]["b"] - lg["bottom"] - lg["h"] - 0.5 or x["t"] >= pl["map"]["b"] - lg["bottom"] + 0.5)]
+        ok(f"{tag} 凡例の下に地名が隠れていない（凡例に重なる地名 {under}）", not under, under)
+    else:
+        ok(f"{tag} 凡例：幅 800px 未満は、地図に重ねず、地図の下（出典の上）に横に並べる（4 つが {lg['rowTops']} 行）", (not lg["inMap"]) and lg["below"] >= -0.5 and lg["nextIsSource"] and lg["top"] >= lg["mapBottom"] - 0.5 and lg["rowTops"] < lg["nItems"] and lg["pos"] == "static", lg)
+
+    # --- タブのクリックと、状態の保持
+    page.click("#ptab-compare"); settle(500)
+    st, u = state(), tab_ui()
+    ok(f"{tag} タブ：「区内全体との比較」をクリックすると選ばれ（aria-selected）、中身が切り替わる（state.panelTab = compare）", st["tab"] == "compare" and u["sel"] == ["false", "true"] and u["compare"] and not u["reach"] and u["tabindex"] == [-1, 0], (st, u))
+    o = org()
+    ok(f"{tag} 「区内全体との比較」のとき、パネルは 見出しの数字と円との比較、タブ、中身の 3 つだけ（{o['kids']}）", o["kids"] == ["sec-headline", "panel-tabs", "ppanel-compare"], o["kids"])
+    g1, g2 = gap(o, "sec-headline", "panel-tabs"), gap(o, "panel-tabs", "ppanel-compare")
+    ok(f"{tag} 「区内全体との比較」：まとまりの間（見出しの数字とタブ {g1:.0f}、タブと中身 {g2:.0f}）が 20px 以上、区切りの線は 1 本だけ", min(g1, g2) >= 20 and o["lines"] == ["sec-headline:bottom"], (g1, g2, o["lines"]))
+    if not mobile:
+        ok(f"{tag} 「区内全体との比較」：パネルが縦スクロールなしに収まる（中身 {o['scroll']['sh']} / 枠 {o['scroll']['ch']}）", o["scroll"]["sh"] <= o["scroll"]["ch"] + 1, o["scroll"])
+    shot("2-subj-compare", **full)
+    # 地点・分数・視点を変えても、選んだタブを保つ
+    page.click("#subj-presets button:has-text('有明一丁目')"); settle(900)
+    page.click("#subj-minute-btns button:has-text('5分')"); settle(900)
+    st = state(); u = tab_ui()
+    ok(f"{tag} 状態：地点（有明一丁目）と分数（5分）を変えても、タブは「区内全体との比較」のまま", st["tab"] == "compare" and st["minutes"] == 5 and st["point"]["preset"] == "有明一丁目" and u["sel"] == ["false", "true"] and u["compare"], (st, u))
+    page.keyboard.press("1"); settle(600)
+    page.keyboard.press("2"); settle(900)
+    st = state(); u = tab_ui()
+    ok(f"{tag} 状態：俯瞰視点に出入りしても、タブは「区内全体との比較」のまま", st["view"] == "subjective" and st["tab"] == "compare" and u["sel"] == ["false", "true"] and u["compare"], (st, u))
+    page.keyboard.press("3"); settle(900)
+    page.keyboard.press("3"); settle(900)
+    st = state(); u = tab_ui()
+    ok(f"{tag} 状態：町丁目の比較に出入りしても、タブは「区内全体との比較」のまま", st["view"] == "subjective" and st["tab"] == "compare" and u["sel"] == ["false", "true"] and u["compare"], (st, u))
+    page.click("#ptab-reach"); settle(500)
+    page.click("#subj-presets button:has-text('東雲一丁目')"); page.click("#subj-minute-btns button:has-text('10分')"); settle(1000)
+    st = state(); u = tab_ui()
+    ok(f"{tag} 状態：「届く施設」を選んだ状態も、地点・分数を変えて保たれる", st["tab"] == "reach" and u["sel"] == ["true", "false"] and u["reach"], (st, u))
+
+    # --- 矢印キー
+    if not mobile:
+        page.focus("#ptab-reach")
+        page.keyboard.press("ArrowRight"); settle(400)
+        st, u = state(), tab_ui()
+        ok(f"{tag} 矢印キー：「届く施設」で → を押すと「区内全体との比較」が選ばれ、フォーカスも移る", st["tab"] == "compare" and u["sel"] == ["false", "true"] and u["compare"] and u["focus"] == "ptab-compare", (st, u))
+        page.keyboard.press("ArrowLeft"); settle(400)
+        st, u = state(), tab_ui()
+        ok(f"{tag} 矢印キー：「区内全体との比較」で ← を押すと「届く施設」が選ばれ、フォーカスも移る", st["tab"] == "reach" and u["sel"] == ["true", "false"] and u["reach"] and u["focus"] == "ptab-reach", (st, u))
+        page.focus("#ptab-reach")
+        page.keyboard.press("Tab"); settle(150)
+        ok(f"{tag} Tab キー：選んでいるタブにフォーカスがあるとき、次の Tab は選んでいないタブではなく、タブの中身へ進む（roving tabindex）", ev("document.activeElement.id") != "ptab-compare", ev("document.activeElement.id"))
+    else:
+        page.focus("#ptab-reach")
+        page.keyboard.press("ArrowRight"); settle(400)
+        ok(f"{tag} 矢印キー：→ で「区内全体との比較」が選ばれる", state()["tab"] == "compare", state())
+        page.keyboard.press("ArrowLeft"); settle(400)
+        ok(f"{tag} 矢印キー：← で「届く施設」が選ばれる", state()["tab"] == "reach", state())
+
+    # --- 「対象：…」の行
+    page.click("#ptab-compare"); settle(500)
+    tg = lambda: ev("document.getElementById('compare-target').textContent.trim()")
+    vis_tg = ev("(() => { const e = document.getElementById('compare-target'); const r = e.getBoundingClientRect(); const c = document.getElementById('subj-compare').getBoundingClientRect(); const t = document.getElementById('panel-tabs').getBoundingClientRect(); return r.height > 0 && r.top >= t.bottom && r.bottom <= c.top + 0.5 && parseFloat(getComputedStyle(e).fontSize) >= 14; })()")
+    ok(f"{tag} 「対象：…」の行：全選択のとき「{expected_target(set(CATS_BY_COUNT))}」、「区内全体との比較」の先頭（タブと比較の間）に出る", tg() == expected_target(set(CATS_BY_COUNT)) == "対象：13 大区分すべて" and vis_tg, (tg(), vis_tg))
+    three = ["公園・河川", "教育", "福祉"]
+    set_cats(three); settle(500)
+    ok(f"{tag} 「対象：…」の行：3つ選ぶと「対象：13 大区分のうち 3（公園・河川、教育、福祉）」", tg() == expected_target(set(three)) == "対象：13 大区分のうち 3（公園・河川、教育、福祉）", tg())
+    four = three + ["防災"]
+    set_cats(four); settle(500)
+    ok(f"{tag} 「対象：…」の行：4つ以上は、名前を3つまで書いて「ほか」（「対象：13 大区分のうち 4（公園・河川、教育、福祉ほか）」）", tg() == expected_target(set(four)) == "対象：13 大区分のうち 4（公園・河川、教育、福祉ほか）", tg())
+    set_cats(CATS_BY_COUNT[3:] + [CATS_BY_COUNT[0]]); settle(500)
+    ok(f"{tag} 「対象：…」の行：11 のとき（{tg()}）も 3つまで＋「ほか」", tg() == expected_target(set(CATS_BY_COUNT[3:] + [CATS_BY_COUNT[0]])) and tg().endswith("ほか）") and tg().startswith("対象：13 大区分のうち 11（"), tg())
+    set_cats([]); settle(500)
+    ok(f"{tag} 「対象：…」の行：0 のとき「対象：13 大区分のうち 0」。図と文の代わりに「大区分を1つ以上選ぶと、比較を表示します」", tg() == "対象：13 大区分のうち 0" and ev("(() => { const e = document.getElementById('compare-empty'); return !e.hidden && !e.closest('[hidden]') ? e.textContent.trim() : null; })()") == "大区分を1つ以上選ぶと、比較を表示します", tg())
+    # 絞り込みを「届く施設」のタブで操作して、「区内全体との比較」のタブへ移る（実際のクリック）
+    page.click("#ptab-reach"); settle(400)
+    page.click("#cat-none"); settle(300)
+    for c in ("教育", "福祉", "公園・河川"):
+        page.click("#filter-list button.cat[data-cat='%s']" % c)
+    settle(300)
+    page.click("#ptab-compare"); settle(500)
+    ok(f"{tag} 「届く施設」のタブで絞り込んでから「区内全体との比較」のタブへ移ると、「対象：…」の行が絞り込みと同じ（{tg()}）", tg() == expected_target({"公園・河川", "教育", "福祉"}), tg())
+    all_cats(); settle(400)
+    ok(f"{tag} 「対象：…」の行：すべて選び直すと「対象：13 大区分すべて」", tg() == "対象：13 大区分すべて", tg())
+    page.click("#ptab-reach"); settle(400)
+
+    # ================= 町丁目の比較
+    page.keyboard.press("3"); settle(1200)
+    o = org()
+    ok(f"{tag} 町丁目の比較のパネルは、見出しの数字、絞り込み（折りたたみ）、町丁目の一覧の 3 つだけ（{o['kids']}）", o["kids"] == ["sec-headline", "blocks-filter", "blocks-list"], o["kids"])
+    d = ev("""() => { const f = document.getElementById('blocks-filter'), n = document.getElementById('blocks-notes'), sm = f.querySelector('summary'), sn = n.querySelector('summary');
+      const bl = document.querySelector('.blist-note');
+      return { tag: f.tagName, open: f.open, summary: sm.textContent.trim().replace(/\\s+/g, ' '), notesTag: n.tagName, notesOpen: n.open, notesSummary: sn.textContent.trim(), noteItems: [...n.querySelectorAll('li')].map((l) => l.textContent.trim()),
+        read: bl.textContent.trim(), readFs: parseFloat(getComputedStyle(bl).fontSize), chipsVisible: document.querySelector('#filter-list button.cat').checkVisibility(), allVisible: document.getElementById('cat-all').checkVisibility(),
+        notesInList: document.getElementById('blocks-list').contains(n), filterInDetails: f.contains(document.getElementById('sec-filter')),
+        textClosed: document.getElementById('blocks-list').innerText };
+    }""")
+    ok(f"{tag} 町丁目の比較・絞り込み：<details id=blocks-filter>（既定は閉じている）の見出し行は「施設の大区分：すべて（13）」、閉じているときはボタンが見えない",
+       d["tag"] == "DETAILS" and not d["open"] and d["summary"] == "施設の大区分：すべて（13）" and d["filterInDetails"] and not d["chipsVisible"] and not d["allVisible"], d)
+    ok(f"{tag} 町丁目の一覧：読み方の 1 行「棒＝町内の地点の中央値、線＝最小〜最大」（14px 以上）と、折りたたみ <details id=blocks-notes>（見出し行「この数字の注意」、既定は閉じている）が一覧の中、注意の 2 文は閉じているあいだは出ない",
+       d["read"] == "棒＝町内の地点の中央値、線＝最小〜最大" and d["readFs"] >= 14 and d["notesTag"] == "DETAILS" and not d["notesOpen"] and d["notesSummary"] == "この数字の注意" and d["notesInList"]
+       and d["noteItems"] == ["区外の施設は数えていないので、区境の町は実際より少なく出ます", "行を選ぶと、町の代表点の主観視点に移ります。代表点の数は、中央値と同じとは限りません"]
+       and "区外の施設" not in d["textClosed"] and "代表点" not in d["textClosed"], d)
+    hv = ev("document.getElementById('headline-num').textContent.trim()")
+    ok(f"{tag} 変更前と同じ値：町丁目の比較の見出しの数字は 0〜50（東雲一丁目・10分と同じ全大区分）", hv == "0〜50", hv)
+    o = org()
+    g1, g2 = gap(o, "sec-headline", "blocks-filter"), gap(o, "blocks-filter", "blocks-list")
+    ok(f"{tag} 町丁目の比較：まとまりの間（見出しの数字と絞り込み {g1:.0f}、絞り込みと一覧 {g2:.0f}）が 20px 以上、区切りの線は 1 本だけ（{o['lines']}）", min(g1, g2) >= 20 and o["lines"] == ["sec-headline:bottom"], (g1, g2, o["lines"]))
+    rows = ev(BLOCK_ROWS)
+    print(f"LIST {tag} 町丁目の比較（折りたたみを閉じた状態）：一覧が見える行数 {rows}")
+    if not mobile:
+        need = 14 if h >= 900 else 8
+        ok(f"{tag} 町丁目の比較：折りたたみが閉じているとき、一覧が {need} 行以上、全体が見える（{rows} 行）、パネルは縦スクロールしない（中身 {o['scroll']['sh']} / 枠 {o['scroll']['ch']}）", rows >= need and o["scroll"]["sh"] <= o["scroll"]["ch"] + 1, (rows, o["scroll"]))
+    shot("4-blocks-closed", **full)
+    # 開く：絞り込みの見出し行の文言と、開閉の保持
+    set_cats(three); settle(500)
+    sm_txt = ev("document.querySelector('#blocks-filter summary').textContent.trim()")
+    ok(f"{tag} 町丁目の比較・絞り込みの見出し行：3つ選ぶと「施設の大区分：13 のうち 3 を選択」（{sm_txt}）", sm_txt == "施設の大区分：13 のうち 3 を選択", sm_txt)
+    all_cats(); settle(400)
+    page.click("#blocks-filter > summary"); settle(400)
+    page.click("#blocks-notes > summary"); settle(400)
+    o2 = ev("""() => ({ f: document.getElementById('blocks-filter').open, n: document.getElementById('blocks-notes').open,
+      chips: [...document.querySelectorAll('#filter-list button.cat')].filter((e) => e.checkVisibility()).length, all: document.getElementById('cat-all').checkVisibility(), none: document.getElementById('cat-none').checkVisibility(),
+      text: document.getElementById('blocks-list').innerText, sh: document.getElementById('panel').scrollHeight, ch: document.getElementById('panel').clientHeight })""")
+    ok(f"{tag} 絞り込みの見出し行を開くと、大区分の小さなボタン 13 個と「すべて選ぶ」「すべて外す」が出る。注意の見出し行を開くと 2 文が出る",
+       o2["f"] and o2["n"] and o2["chips"] == 13 and o2["all"] and o2["none"] and "区外の施設は数えていない" in o2["text"] and "代表点の数は、中央値と同じとは限りません" in o2["text"], o2)
+    print(f"PANEL {tag} 町丁目の比較・両方を開いた状態：パネルの中身 {o2['sh']} / 枠 {o2['ch']}")
+    shot("5-blocks-open", **full)
+    # 選んだ大区分は、開いた中のボタンでも切り替えられる（見出し行に反映）
+    page.click("#cat-none"); settle(400)
+    sm0 = ev("document.querySelector('#blocks-filter summary').textContent.trim()")
+    page.click("#filter-list button.cat[data-cat='教育']"); settle(400)
+    sm1 = ev("document.querySelector('#blocks-filter summary').textContent.trim()")
+    ok(f"{tag} 開いた絞り込みの中のボタンで切り替えると、見出し行が変わる（{sm0} → {sm1}）", sm0 == "施設の大区分：13 のうち 0 を選択" and sm1 == "施設の大区分：13 のうち 1 を選択", (sm0, sm1))
+    page.click("#cat-all"); settle(300)
+    # 視点を出入りしても、開閉の状態を保つ
+    page.keyboard.press("3"); settle(700)
+    page.keyboard.press("3"); settle(900)
+    o3 = ev("({ f: document.getElementById('blocks-filter').open, n: document.getElementById('blocks-notes').open })")
+    ok(f"{tag} 開閉の保持：町丁目の比較を出て（もとの視点へ）戻っても、絞り込みと注意の「開いた」状態が保たれる", o3["f"] and o3["n"] and state()["view"] == "blocks", o3)
+    page.keyboard.press("2"); settle(900)
+    page.keyboard.press("1"); settle(700)
+    page.keyboard.press("3"); settle(900)
+    o3 = ev("({ f: document.getElementById('blocks-filter').open, n: document.getElementById('blocks-notes').open })")
+    ok(f"{tag} 開閉の保持：主観・俯瞰を経由して戻っても、「開いた」状態が保たれる", o3["f"] and o3["n"], o3)
+    page.click("#blocks-filter > summary"); page.click("#blocks-notes > summary"); settle(400)
+    page.keyboard.press("2"); settle(900)
+    page.keyboard.press("3"); settle(900)
+    o3 = ev("({ f: document.getElementById('blocks-filter').open, n: document.getElementById('blocks-notes').open })")
+    ok(f"{tag} 開閉の保持：閉じた状態も保たれる", (not o3["f"]) and (not o3["n"]), o3)
+    page.keyboard.press("3"); settle(700)
+    ok(f"{tag} 町丁目の比較で 3 をもう一度押すと入る前の視点（主観視点）に戻り、凡例は 地点が選ばれていれば出る", state()["view"] == "subjective", state())
+
+    shot("7-subj-after-blocks", **full)
+    ok(f"{tag} コンソールにエラーが出ない（パネルの整理の確認中）", not [i for i in issues if i[0] == tag], [i for i in issues if i[0] == tag])
+    b.close()
 
 
 # ---------------------------------------------------------------- 上段：切り替えは2択、「町丁目の比較」への入口は右端の小さなボタン
@@ -2059,6 +2493,7 @@ def check_top(p):
         is_view("主観視点（東雲一丁目）", "subjective")
         pt0 = page.evaluate("KotoApp.state.point")
         top_layout(page, tag, "主観視点の上段", w, "subjective")
+        page.evaluate("window.scrollTo(0, 0)")      # 幅 800px 未満では、地点を選んだあと見出しの数字（と円との比較の文）が画面に入るまでスクロールしているので、上段が見える位置に戻す
         page.screenshot(path=SHOTS + f"{tag}-subjective.png", clip={"x": 0, "y": 0, "width": w, "height": page.evaluate("Math.ceil(document.querySelector('.top').getBoundingClientRect().bottom) + 8")})
         page.click("#btn-blocks"); settle(900)
         is_view("主観から右端のボタン", "blocks")
@@ -2106,6 +2541,9 @@ with sync_playwright() as p:
     run(p, 1600, 900, "pc", True)
     run_md(p)
     run(p, 390, 844, "sp", True)
+    check_panel(p, 1600, 900, "pc8")
+    check_panel(p, 1280, 720, "md8")
+    check_panel(p, 390, 844, "sp8")
 
 print("CONSOLE/NETWORK ISSUES:", json.dumps(issues, ensure_ascii=False))
 ok("コンソールのエラー・警告、通信の失敗がない", not issues, issues)
