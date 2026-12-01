@@ -31,6 +31,9 @@ KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countRea
   - 上段（check_top。「画面の構成」の1と「町丁目の比較」の「切り替えと状態」）：視点の切り替えは「俯瞰視点」「主観視点」の2択で、「町丁目の比較」（#btn-blocks）はその外、
     上段の右端に小さく置く（切り替えより一段小さく、枠線だけ、文字 16px）。幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。
     上段は1行（390px は崩れのない折り返し）。表示中の視点のボタンだけ aria-pressed="true"。キー 1・2・3。右端のボタンと 3 キーはもう一度押すと入る前の視点（俯瞰・主観）に戻る。
+自治体が2つ（江東区・神山町。site/cities.json）になったので、上段の見出しの自治体名はドロップダウン（#city-select）。check_top で、江東区を選んだ状態で
+「江東区の公共施設　俯瞰と主観」と読めること、文字が見出しのままで見出しの行の中にあることを確かめる（上段が1行のままであることは、もとからの確かめのとおり）。
+神山町の画面は scripts/check_kamiyama.py で確かめる。
 パネルの整理（notes/ui-spec.md「パネルの整理（主観視点と町丁目の比較）」）：主観視点のパネルは、見出しの数字と円との比較の文、タブ（「届く施設」「区内全体との比較」）、選んでいるタブの中身の3つだけ。
 このスクリプトの既存の確認は、タブの中身ごとに次の前提で書き直してある。
   - 区内全体との比較（基準・年代・文・図・注記）の確認は「区内全体との比較」のタブ、絞り込みのボタンと届く施設の一覧の確認は「届く施設」のタブを選んでから行う。
@@ -41,6 +44,8 @@ KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countRea
 check_panel() が「パネルの整理」の各文の確認（タブの role・aria-selected・矢印キー、状態の保持、「対象：…」の行、凡例の位置、余白 20px 以上、スクロールなしに収まること、一覧が見える行数）を行い、
 notes/shots8/ にスクリーンショット（主観視点の2つのタブ、地点が未選択、町丁目の比較、俯瞰視点）を保存する。
 スクリーンショットは notes/shots6/（既存の確認）と notes/shots8/（パネルの整理）に保存する。
+check_no_mode()：「手段の切り替え」「データの注意」（notes/ui-spec.md の末尾）は、江東区（city.json に travels・notes がない）では出さないこと
+（手段の切り替え・もう一方の手段の行・データの注意の一覧と折りたたみ・大区分の名前の欄の幅。俯瞰視点・主観視点・町丁目の比較で）。
 """
 import json
 import math
@@ -63,6 +68,9 @@ checks = []
 N_FAC = 616
 N_EDU = 150
 N_FAC_WITHOUT_EDU = N_FAC - N_EDU   # 466
+# 自治体の一覧（site/cities.json）。見出しのドロップダウンの選択肢
+with open(ROOT + "site/cities.json", encoding="utf-8") as _fp:
+    CITY_OPTS = [[c["id"], c["name"]] for c in json.load(_fp)["cities"]]
 
 
 def ok(name, cond, detail=""):
@@ -748,6 +756,31 @@ def place_dots_under_labels(page, tag, label):
     return True
 
 
+# 手段の切り替えとデータの注意（notes/ui-spec.md「手段の切り替え」「データの注意」）：江東区（city.json に travels・notes がない）では出さない
+NO_MODE = """() => {
+  const q = (s) => document.querySelector(s), shown = (s) => { const e = q(s); return !!e && !e.hidden && e.offsetParent !== null; };
+  return {
+    mode: KotoApp.state.mode, modeShown: shown('#subj-mode'), modeBtns: document.querySelectorAll('#subj-mode-btns button, #mode-car, #mode-walk').length,
+    other: shown('#headline-other'), otherText: q('#headline-other') ? q('#headline-other').textContent : null,
+    notesList: shown('#city-notes-list'), notesFold: shown('#city-notes'), notesItems: document.querySelectorAll('#city-notes-list li, #city-notes li').length,
+    caveat: document.querySelectorAll('#subj-travel-note .nb-caveat').length,
+    label: q('#subj-travel-label').textContent, labelShown: q('#subj-travel-label').offsetParent !== null && !q('#subj-travel-label').hidden,
+    catNameW: getComputedStyle(q('#filter-list')).getPropertyValue('--cat-name-w')
+  };
+}"""
+
+
+def check_no_mode(page, tag, label, view):
+    """江東区：手段の切り替え・もう一方の手段の行・データの注意（一覧と折りたたみ）を出さない。手段は徒歩だけ"""
+    e = page.evaluate(NO_MODE)
+    ok(f"{tag} {label}：手段の切り替え（#subj-mode）ともう一方の手段の行を出さない（手段は徒歩だけ、ボタンも作らない）",
+       e["mode"] == "walk" and not e["modeShown"] and e["modeBtns"] == 0 and not e["other"] and e["otherText"] == "" and e["caveat"] == 0, e)
+    ok(f"{tag} {label}：データの注意（俯瞰の一覧・主観の折りたたみ）を出さない（中身も作らない）", not e["notesList"] and not e["notesFold"] and e["notesItems"] == 0, e)
+    ok(f"{tag} {label}：大区分の名前の欄の幅は変えない（--cat-name-w を設定しない）", e["catNameW"].strip() == "", e["catNameW"])
+    if view in ("subjective", "blocks"):
+        ok(f"{tag} {label}：操作の帯のラベル「徒歩」はそのまま出す", e["label"] == "徒歩" and e["labelShown"], e)
+
+
 def static_checks():
     css = open(ROOT + "site/style.css", encoding="utf-8").read()
     html = open(ROOT + "site/index.html", encoding="utf-8").read()
@@ -1029,6 +1062,7 @@ def run(p, w, h, tag, full):
       circles: document.querySelectorAll('#layer-facilities circle').length })""")
     ok(f"{tag} 俯瞰視点：絞り込みは13種類、1行ずつ横棒つき（13行）", ov["chips"] == 13 and ov["bars"] == 13 and ov["rows"] == 13, ov)
     ok(f"{tag} 俯瞰視点：「全体」ボタン、操作の帯なし、区の外形線なし", ov["zoomBtn"] == "全体" and not ov["bar"] and ov["ward"] == 0, ov)
+    check_no_mode(page, tag, "俯瞰視点", "overview")
     head_ov = page.evaluate(HEAD)
     src = page.evaluate(SRC)
     shot("1-overview")
@@ -1356,6 +1390,7 @@ def run(p, w, h, tag, full):
         settle(200)
 
     check_bar("東雲一丁目・10分")
+    check_no_mode(page, tag, "東雲一丁目・10分", "subjective")
     check_note("東雲一丁目・10分・全年齢", "pop", "all")
     check_axis("東雲一丁目・10分・全年齢", "pop", "all")
 
@@ -2424,7 +2459,11 @@ TOP_JS = """() => {
     auxBg: cs(aux).backgroundColor, auxRadius: cs(aux).borderTopLeftRadius, swRadius: cs(sw).borderTopLeftRadius,
     qLineH: parseFloat(cs(q('#question-text')).lineHeight), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5),
-    point: KotoApp.state.point
+    point: KotoApp.state.point,
+    city: (() => { const s = q('#city-select'); if (!s) return null;
+      return { inH1: h1.contains(s), value: s.value, opts: [...s.options].map((o) => [o.value, o.textContent]), aria: s.getAttribute('aria-label'),
+               text: s.selectedOptions[0].textContent + [...h1.childNodes].filter((n) => !(n.contains && n.contains(s))).map((n) => n.textContent).join(''),
+               fs: parseFloat(cs(s).fontSize), fw: cs(s).fontWeight, h1fs: parseFloat(cs(h1).fontSize), h1fw: cs(h1).fontWeight, sel: R(s) }; })()
   };
 }"""
 
@@ -2434,6 +2473,11 @@ def top_layout(page, tag, label, w, view):
     wide = w >= 800
     t, sw, aux, qr, h1 = e["top"], e["sw"], e["aux"], e["q"], e["h1"]
     cy = lambda r: (r["t"] + r["b"]) / 2
+    # 自治体が2つ（江東区・神山町）になったので、見出しの自治体名はドロップダウン（notes/ui-spec.md「自治体の切り替え」）。高さは見出しの1行の中
+    c = e["city"]
+    ok(f"{tag} {label}：見出しの自治体名はドロップダウン（#city-select、aria-label「自治体」、選択肢は cities.json の順 {CITY_OPTS}、選んでいるのは江東区）で、「江東区の公共施設　俯瞰と主観」と読める。文字は見出しのまま、見出しの行の中",
+       c is not None and c["inH1"] and c["aria"] == "自治体" and c["opts"] == CITY_OPTS and c["value"] == "koto" and c["text"] == "江東区の公共施設　俯瞰と主観"
+       and c["fs"] == c["h1fs"] and c["fw"] == c["h1fw"] and c["sel"]["t"] >= h1["t"] - 0.5 and c["sel"]["b"] <= h1["b"] + 0.5, c)
     ok(f"{tag} {label}：切り替えは2択（{e['swTexts']}）で、「町丁目の比較」はその外（上段のボタンは {e['topBtnIds']}）、文言「町丁目の比較」、キー 3、class=aux-view",
        e["swIds"] == ["btn-overview", "btn-subjective"] and e["swTexts"] == ["俯瞰視点", "主観視点"] and not e["auxInSwitch"] and e["auxParentTop"]
        and e["topBtnIds"] == ["btn-overview", "btn-subjective", "btn-blocks"] and e["auxText"] == "町丁目の比較" and e["auxKbd"] == "3" and e["auxDataView"] == "blocks" and "aux-view" in e["auxClass"].split(), e)
@@ -2484,6 +2528,7 @@ def check_top(p):
         # 右端のボタンを押す → もう一度押す（俯瞰から入った）
         page.click("#btn-blocks"); settle(900)
         is_view("俯瞰から右端のボタン", "blocks")
+        check_no_mode(page, tag, "町丁目の比較", "blocks")
         top_layout(page, tag, "町丁目の比較の上段", w, "blocks")
         page.click("#btn-blocks"); settle(900)
         is_view("もう一度押す（俯瞰から入った）", "overview")

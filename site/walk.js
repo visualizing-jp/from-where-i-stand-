@@ -6,6 +6,12 @@
  * 公開関数の仕様は notes/data-contract.md の「site/walk.js の公開関数」を参照してください。
  *
  * 入力の配列やオブジェクトは書き換えません（createGraph は必要な値を型付き配列に写します）。
+ *
+ * 費用（車の物差し。notes/data-contract.md の「車の物差し」）：最短経路で足し合わせる量を「費用」と呼びます。
+ * 徒歩の walk.json（辺の所要時間 t がない）では費用は距離（m）で、これまでと同じ計算です。
+ * 車の net.json（t がある）では費用は所要時間（秒）で、地点・施設から道までの直線部分は
+ * options.accessMPerSec（m/秒）で時間に直します。関数や結果の名前に残っている「M」（maxM、offsetM 以外の m など）は、
+ * 費用の単位（m または秒）の値を表します。offsetM と nearestM だけは、どちらのときも直線距離（m）です。
  */
 (function (root, factory) {
   'use strict';
@@ -53,6 +59,13 @@
    * walk.json から graph を作る。
    * 隣接リストは CSR 形式の型付き配列。最近傍・候補ノードの探索用に、1マス約100mの一様な格子の索引も作る。
    * options.refLat：距離の換算に使う緯度（度。city.json の lat0）。省くと 35.65。walk.json の lat0（ノード座標の原点）とは別のもの。
+   * options.snapMaxM：道に結びつける直線距離の上限（m。省くと SNAP_MAX_M = 150）。候補ノードは min(d0 + 20, snapMaxM) m 以内。
+   * options.accessMPerSec：直線部分の速さ（m/秒）。walkJson に t があるとき（費用が秒）は必須（渡さないと TypeError）。
+   *   費用が距離のときは使わない（渡しても無視する）。
+   * walkJson.t（辺ごとの所要時間。0.1 秒単位、e の辺と同じ順）があれば、辺の費用は t × 0.1 秒（graph.costUnit = 'seconds'）。
+   * なければ辺の長さ d × 0.1 m（graph.costUnit = 'meters'。これまでと同じ）。
+   * options.cost：'meters' を渡すと、t があっても辺の費用を距離にし、直線部分も距離で数える（accessMPerSec は要らない。渡しても使わない）。
+   *   省くと（undefined・null）、上のとおり t の有無で決める。それ以外の値は RangeError。
    */
   function createGraph(walkJson, options) {
     if (!walkJson || !walkJson.xy || !walkJson.e) {
@@ -76,6 +89,37 @@
     var n = xyIn.length / 2;
     var m = eIn.length / 3;
 
+    // 費用の単位：t があれば所要時間（秒）、なければ距離（m）。
+    // options.cost が 'meters' のときは、t があっても距離（同じ道のネットワークを歩く物差しで数えるとき。t は読まない）
+    var costOpt = options ? options.cost : undefined;
+    if (costOpt !== undefined && costOpt !== null && costOpt !== 'meters') {
+      throw new RangeError("createGraph: cost は 'meters' にしてください（省くと、t の有無で決める）（" + costOpt + '）');
+    }
+    var tIn = costOpt === 'meters' ? undefined : walkJson.t;
+    var useTime = tIn !== undefined && tIn !== null;
+    if (useTime && !(tIn.length >= 0)) throw new TypeError('createGraph: t は配列にしてください');
+    if (useTime && tIn.length !== m) {
+      throw new RangeError('createGraph: t の長さ（' + tIn.length + '）が辺の数（' + m + '）と合いません');
+    }
+    var snapMax = SNAP_MAX_M;
+    if (options && options.snapMaxM !== undefined && options.snapMaxM !== null) {
+      snapMax = options.snapMaxM;
+      if (typeof snapMax !== 'number' || !isFinite(snapMax) || !(snapMax > 0)) {
+        throw new RangeError('createGraph: snapMaxM は正の有限の数（m）にしてください（' + options.snapMaxM + '）');
+      }
+    }
+    var accessMPerSec = null;           // 費用が秒のときだけ使う
+    if (useTime) {
+      var acc = options ? options.accessMPerSec : undefined;
+      if (typeof acc !== 'number') {
+        throw new TypeError('createGraph: 辺の費用が所要時間（t）のときは options.accessMPerSec（直線部分の速さ m/秒）が必要です');
+      }
+      if (!isFinite(acc) || !(acc > 0)) {
+        throw new RangeError('createGraph: accessMPerSec は正の有限の数（m/秒）にしてください（' + acc + '）');
+      }
+      accessMPerSec = acc;
+    }
+
     // ノードの座標
     var lonArr = new Float64Array(n);
     var latArr = new Float64Array(n);
@@ -85,7 +129,7 @@
       latArr[i] = lat0 + xyIn[2 * i + 1] * q;
     }
 
-    // 辺（長さはデシメートル → m）
+    // 辺（費用：長さ デシメートル → m、または所要時間 0.1 秒 → 秒）
     var eu = new Int32Array(m);
     var ev = new Int32Array(m);
     var ew = new Float64Array(m);
@@ -102,7 +146,15 @@
       }
       eu[i] = u;
       ev[i] = v;
-      ew[i] = d / 10;
+      if (useTime) {
+        var tt = tIn[i];
+        if (typeof tt !== 'number' || !(tt >= 0) || !isFinite(tt)) {
+          throw new RangeError('createGraph: 辺 ' + i + ' の所要時間 t が不正です');
+        }
+        ew[i] = tt / 10;
+      } else {
+        ew[i] = d / 10;
+      }
       deg[u]++;
       deg[v]++;
     }
@@ -200,11 +252,11 @@
     }
 
     /**
-     * 直線距離で最も近いノード。maxM 以内になければ node = -1（offsetM = Infinity）。
+     * 直線距離で最も近いノード。maxM（省くと snapMaxM。既定 150）以内になければ node = -1（offsetM = Infinity）。
      * 同じ距離のときは番号の小さいほう。
      */
     function nearest(lon, lat, maxM) {
-      if (maxM === undefined) maxM = SNAP_MAX_M;
+      if (maxM === undefined) maxM = snapMax;
       if (n === 0 || !isFinite(lon) || !isFinite(lat) || !(maxM >= 0)) {
         return { node: -1, offsetM: Infinity };
       }
@@ -254,17 +306,18 @@
 
     /**
      * 地点の候補ノード（notes/data-contract.md の「地点とネットワークの結びつけ」）。
-     * d0 = 最も近いノードまでの直線距離。d0 が SNAP_MAX_M を超えるとき候補なし。
-     * それ以外は、直線距離が min(d0 + SNAP_MARGIN_M, SNAP_MAX_M) 以下のすべてのノード（以下を含む）。
+     * d0 = 最も近いノードまでの直線距離。d0 が snapMaxM（省くと SNAP_MAX_M）を超えるとき候補なし。
+     * それ以外は、直線距離が min(d0 + SNAP_MARGIN_M, snapMaxM) 以下のすべてのノード（以下を含む）。
      * 候補は直線距離の近い順（同じなら番号の小さい順）。
+     * offsetCost：直線部分の費用。費用が距離のときは offsetM と同じ値、秒のときは 直線距離 ÷ accessMPerSec。
      */
     function locate(lon, lat) {
-      var near = nearest(lon, lat, SNAP_MAX_M);
+      var near = nearest(lon, lat, snapMax);
       if (near.node < 0) {
-        return { nodes: new Int32Array(0), offsetM: new Float32Array(0), nearestM: Infinity };
+        return { nodes: new Int32Array(0), offsetM: new Float32Array(0), offsetCost: new Float32Array(0), nearestM: Infinity };
       }
       var d0 = near.offsetM;
-      var radius = Math.min(d0 + SNAP_MARGIN_M, SNAP_MAX_M);
+      var radius = Math.min(d0 + SNAP_MARGIN_M, snapMax);
       // 丸めで取りこぼさないよう、マスの範囲だけ ほんの少し広げる（候補かどうかは下の距離の比較で決める）
       var radLon = radius / mLon * (1 + 1e-9) + 1e-12;
       var radLat = radius / M_PER_DEG_LAT * (1 + 1e-9) + 1e-12;
@@ -299,7 +352,14 @@
           }
         }
       }
-      return { nodes: Int32Array.from(cn), offsetM: Float32Array.from(cd), nearestM: d0 };
+      var offCost;
+      if (useTime) {
+        offCost = new Float32Array(cd.length);
+        for (var oc = 0; oc < cd.length; oc++) offCost[oc] = cd[oc] / accessMPerSec;
+      } else {
+        offCost = Float32Array.from(cd);
+      }
+      return { nodes: Int32Array.from(cn), offsetM: Float32Array.from(cd), offsetCost: offCost, nearestM: d0 };
     }
 
     // ------------------------------------------------ 距離の上限つき Dijkstra（二分ヒープ）
@@ -361,7 +421,7 @@
 
     /**
      * 出発点（graph.locate の結果）から、候補ノードすべてを始点にした最短経路探索。
-     * 各始点の初期値はその直線距離（offsetM）。maxM 以下のノードだけ届く。
+     * 各始点の初期値はその直線部分の費用（offsetCost。ない loc では offsetM）。maxM（費用の単位）以下のノードだけ届く。
      * 前回の結果は、触ったノードだけを戻して片づける（触ったノードは必ず届いたノードに含まれる）。
      */
     function reachFrom(loc, maxM) {
@@ -386,9 +446,10 @@
           throw new RangeError('reachFrom: 候補ノードの番号が範囲外です');
         }
       }
+      var offs = loc.offsetCost || loc.offsetM;
       for (s = 0; s < ns; s++) {
         var a = loc.nodes[s];
-        var off = loc.offsetM[s];
+        var off = offs[s];
         if (off <= maxM && off < work[a]) {
           work[a] = off;
           heapPush(off, a);
@@ -419,7 +480,7 @@
       return { dist: dist, reached: reachedBuf.subarray(0, cnt) };
     }
 
-    /** 両端が maxM 以内の辺を [lon1, lat1, lon2, lat2, ...] で返す。 */
+    /** 両端が maxM（費用の単位）以内の辺を [lon1, lat1, lon2, lat2, ...] で返す。 */
     function reachedSegments(distIn, maxM) {
       var dd = distIn || dist;
       var cnt = 0;
@@ -447,6 +508,9 @@
       edgeCount: m,
       refLat: refLat === undefined || refLat === null ? DEFAULT_REF_LAT : Number(refLat),
       mPerDegLon: mLon,
+      costUnit: useTime ? 'seconds' : 'meters',
+      accessMPerSec: accessMPerSec,
+      snapMaxM: snapMax,
       lon: function (i2) { return lonArr[i2]; },
       lat: function (i2) { return latArr[i2]; },
       nearest: nearest,
@@ -461,37 +525,43 @@
   /**
    * 各施設の候補ノードと、そこまでの直線距離（CSR 形式）。
    * 施設 i の候補は node[start[i]] .. node[start[i+1]-1]（候補がなければ空）。
+   * offsetCost は直線部分の費用（graph.locate の offsetCost。距離のときは offsetM と同じ値）。
    */
   function snapFacilities(graph, facilities) {
     var count = facilities.length;
     var start = new Int32Array(count + 1);
     var nodeList = [];
     var offList = [];
+    var costList = [];
     for (var i = 0; i < count; i++) {
       var f = facilities[i];
       var loc = graph.locate(f.lon, f.lat);
+      var lc = loc.offsetCost || loc.offsetM;
       start[i] = nodeList.length;
       for (var k = 0; k < loc.nodes.length; k++) {
         nodeList.push(loc.nodes[k]);
         offList.push(loc.offsetM[k]);
+        costList.push(lc[k]);
       }
     }
     start[count] = nodeList.length;
-    return { start: start, node: Int32Array.from(nodeList), offsetM: Float32Array.from(offList) };
+    return { start: start, node: Int32Array.from(nodeList), offsetM: Float32Array.from(offList), offsetCost: Float32Array.from(costList) };
   }
 
   /**
-   * 出発点から各施設まで歩く距離（m）。dist は graph.reachFrom の結果。
-   * 各施設 = min over 候補 b [ dist[b] + 施設から b までの直線距離 ]。
-   * maxM を超える施設・届かない施設（候補がない施設を含む）は Infinity。
+   * 出発点から各施設までの費用（徒歩は歩く距離 m、車は所要時間 秒）。dist は graph.reachFrom の結果。
+   * 各施設 = min over 候補 b [ dist[b] + 施設から b までの直線部分の費用（offsetCost） ]。
+   * maxM（費用の単位）を超える施設・届かない施設（候補がない施設を含む）は Infinity。
+   * 別名 facilityCostFromDist。
    */
   function facilityMetersFromDist(snap, dist, maxM) {
     var count = snap.start.length - 1;
     var out = new Float32Array(count).fill(Infinity);
+    var offs = snap.offsetCost || snap.offsetM;
     for (var i = 0; i < count; i++) {
       var best = Infinity;
       for (var p = snap.start[i]; p < snap.start[i + 1]; p++) {
-        var total = dist[snap.node[p]] + snap.offsetM[p];
+        var total = dist[snap.node[p]] + offs[p];
         if (total < best) best = total;
       }
       if (best <= maxM) out[i] = best;
@@ -693,6 +763,63 @@
     return { lon: lonOut, lat: latOut, block: blockOut, weight: weightOut };
   }
 
+  // ---------------------------------------------------------------- メッシュ人口
+
+  /**
+   * メッシュ人口（mesh.json）から、buildGrid と同じ形の地点の一覧を作る。地点はメッシュの中心で、重みはそのメッシュの人口。
+   * meshJson = {meta, size_m, cells: [[メッシュコード, 中心の経度, 中心の緯度, 人口], ...]}。地点の順は cells の順。
+   * block：中心を含む区域（blocksGeojson.features の番号。複数に入るときは番号の小さいほう。どれにも入らなければ -1）。
+   *   内外の判定は buildGrid と同じ（偶奇規則）。blocksGeojson を省くと、すべて -1。
+   * fixedWeight: true を付けて返す（gridReach は町丁目ごとに配り直さない）。code はメッシュコード（cells の順）。
+   * 人口が 0 以上の有限の数でないセル、座標が数でないセルは RangeError。入力は書き換えない。
+   */
+  function gridFromMesh(meshJson, blocksGeojson) {
+    if (!meshJson || !meshJson.cells || !(meshJson.cells.length >= 0)) {
+      throw new TypeError('gridFromMesh: meshJson に cells（配列）が必要です');
+    }
+    var cells = meshJson.cells;
+    var np = cells.length;
+    var features = (blocksGeojson && blocksGeojson.features) || [];
+    var nb = features.length;
+    var blockPolys = new Array(nb);
+    var b;
+    for (b = 0; b < nb; b++) blockPolys[b] = extractPolygons(features[b].geometry);
+
+    var lonOut = new Float64Array(np);
+    var latOut = new Float64Array(np);
+    var blockOut = new Int32Array(np);
+    var weightOut = new Float64Array(np);
+    var codeOut = new Array(np);
+    for (var i = 0; i < np; i++) {
+      var c = cells[i];
+      if (!c || c.length < 4) throw new RangeError('gridFromMesh: cells[' + i + '] は [コード, 経度, 緯度, 人口] にしてください');
+      var lon = c[1];
+      var lat = c[2];
+      var pop = c[3];
+      if (typeof lon !== 'number' || typeof lat !== 'number' || !isFinite(lon) || !isFinite(lat)) {
+        throw new RangeError('gridFromMesh: cells[' + i + '] の経度・緯度が数ではありません');
+      }
+      if (typeof pop !== 'number' || !isFinite(pop) || pop < 0) {
+        throw new RangeError('gridFromMesh: cells[' + i + '] の人口が 0 以上の有限の数ではありません（' + pop + '）');
+      }
+      var owner = -1;
+      for (b = 0; b < nb && owner < 0; b++) {
+        var polys = blockPolys[b];
+        for (var q = 0; q < polys.length; q++) {
+          var pg = polys[q];
+          if (lon < pg.minX || lon > pg.maxX || lat < pg.minY || lat > pg.maxY) continue;
+          if (ringsContain(pg.rings, lon, lat)) { owner = b; break; }
+        }
+      }
+      lonOut[i] = lon;
+      latOut[i] = lat;
+      blockOut[i] = owner;
+      weightOut[i] = pop;
+      codeOut[i] = c[0];
+    }
+    return { lon: lonOut, lat: latOut, block: blockOut, weight: weightOut, fixedWeight: true, code: codeOut };
+  }
+
   // ---------------------------------------------------------------- 格子点ごとの重み
 
   /**
@@ -769,13 +896,16 @@
    * weight は ok を反映した人口の重み：その町丁目の人口 ÷ その町丁目の ok = 1 の点の数（ok = 0 の点は 0）。
    * ok = 1 の点が1つもない町丁目は grid.weight をそのまま使う。
    * 重みの配り方は weightsFor と同じ実装（spreadByBlock）。
+   * ただし grid.fixedWeight が true、または grid.block に -1（どの区域にも入らない点）を含むとき（メッシュ人口。gridFromMesh）は、
+   * 配り直さず、ok = 1 の点は grid.weight のまま、ok = 0 の点は 0 にする。
+   * maxM は費用の単位（m または秒）。結果の m も費用の単位で、maxM と maxCost に同じ値を持つ。
    */
   function gridReach(graph, snap, grid, maxM) {
     var np = grid.lon.length;
     var nf = snap.start.length - 1;
     var fstart = snap.start;
     var fnode = snap.node;
-    var foff = snap.offsetM;
+    var foff = snap.offsetCost || snap.offsetM;
 
     var start = new Int32Array(np + 1);
     var ok = new Uint8Array(np);
@@ -819,7 +949,13 @@
     // ok = 1 の点がない町丁目は、grid.weight をそのまま使う。
     var weight;
     var i2;
-    if (!grid.block) {
+    var fixed = !grid.block || grid.fixedWeight === true;
+    if (!fixed) {
+      for (i2 = 0; i2 < np; i2++) {
+        if (grid.block[i2] < 0) { fixed = true; break; }
+      }
+    }
+    if (fixed) {
       weight = new Float64Array(np);
       for (i2 = 0; i2 < np; i2++) weight[i2] = ok[i2] ? grid.weight[i2] : 0;
     } else {
@@ -830,11 +966,11 @@
       weight = spreadByBlock(grid.block, ok, popSum, grid.weight);
     }
 
-    return { maxM: maxM, start: start, fac: facBuf.slice(0, size), m: mBuf.slice(0, size), ok: ok, weight: weight };
+    return { maxM: maxM, maxCost: maxM, start: start, fac: facBuf.slice(0, size), m: mBuf.slice(0, size), ok: ok, weight: weight };
   }
 
   /**
-   * limitM 以内で届く施設の数（facMask が 1 の施設だけ）。格子点ごと。
+   * limitM 以内で届く施設の数（facMask が 1 の施設だけ）。格子点ごと。limitM は費用の単位（m または秒。limitCost）。
    * gridReach は maxM までしか施設を持たないので、limitM が gridReach.maxM より大きいと答えられない（例外）。
    */
   function countReach(gridReachResult, facMask, limitM) {
@@ -941,7 +1077,9 @@
     createGraph: createGraph,
     snapFacilities: snapFacilities,
     facilityMetersFromDist: facilityMetersFromDist,
+    facilityCostFromDist: facilityMetersFromDist,
     buildGrid: buildGrid,
+    gridFromMesh: gridFromMesh,
     gridReach: gridReach,
     weightsFor: weightsFor,
     countReach: countReach,

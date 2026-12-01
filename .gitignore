@@ -5,3 +5,8 @@ scripts/verify/out/
 notes/shots*/
 __pycache__/
 dist-artifact/
+# 神山町：大きい元データ（scripts/kamiyama/fetch_sources.sh で取得。URL と SHA-256 は data-src/kamiyama/SOURCES.tsv）
+data-src/kamiyama/osm_highways.json
+data-src/kamiyama/ksj_N03-20250101_36_GML.zip
+data-src/kamiyama/*.part
+scripts/kamiyama/out/

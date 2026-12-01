@@ -838,9 +838,9 @@ test('入力を書き換えない（凍結した入力で動く）', () => {
   const snap = KotoWalk.snapFacilities(g, facilities);
   const o = mToLonLat(300, 300);
   const loc = g.locate(o.lon, o.lat);
-  const locCopy = { nodes: loc.nodes.slice(), offsetM: loc.offsetM.slice(), nearestM: loc.nearestM };
+  const locCopy = { nodes: loc.nodes.slice(), offsetM: loc.offsetM.slice(), offsetCost: loc.offsetCost.slice(), nearestM: loc.nearestM };
   const frozenLoc = Object.freeze({ nodes: loc.nodes.slice(), offsetM: loc.offsetM.slice(), nearestM: loc.nearestM }); // 型付き配列は凍結できないので、外側だけ
-  const snapCopy = { start: snap.start.slice(), node: snap.node.slice(), offsetM: snap.offsetM.slice() };
+  const snapCopy = { start: snap.start.slice(), node: snap.node.slice(), offsetM: snap.offsetM.slice(), offsetCost: snap.offsetCost.slice() };
   const res = g.reachFrom(frozenLoc, 800);
   const fm = KotoWalk.facilityMetersFromDist(snap, res.dist, 800);
   assert.equal(fm.length, 3);
@@ -866,7 +866,7 @@ test('入力を書き換えない（凍結した入力で動く）', () => {
 
   // 型付き配列の入力（snap, grid, gridReach, mask）も変わらない
   const gridCopy = { lon: grid.lon.slice(), lat: grid.lat.slice(), block: grid.block.slice(), weight: grid.weight.slice() };
-  const grCopy = { maxM: gr.maxM, start: gr.start.slice(), fac: gr.fac.slice(), m: gr.m.slice(), ok: gr.ok.slice(), weight: gr.weight.slice() };
+  const grCopy = { maxM: gr.maxM, maxCost: gr.maxCost, start: gr.start.slice(), fac: gr.fac.slice(), m: gr.m.slice(), ok: gr.ok.slice(), weight: gr.weight.slice() };
   const mask = new Uint8Array([1, 0, 1]);
   const counts = new Int32Array([0, 1, 2]);
   const weights = new Float64Array([1, 2, 3]);
@@ -1730,7 +1730,7 @@ test('実データ：weightsFor は入力を書き換えない（grid、ok、gri
   const { blocks, grid, gr } = realData();
   const pops = deepFreeze(blocks.features.map((f) => f.properties.pop));
   const gridCopy = { lon: grid.lon.slice(), lat: grid.lat.slice(), block: grid.block.slice(), weight: grid.weight.slice() };
-  const grCopy = { maxM: gr.maxM, start: gr.start.slice(), fac: gr.fac.slice(), m: gr.m.slice(), ok: gr.ok.slice(), weight: gr.weight.slice() };
+  const grCopy = { maxM: gr.maxM, maxCost: gr.maxCost, start: gr.start.slice(), fac: gr.fac.slice(), m: gr.m.slice(), ok: gr.ok.slice(), weight: gr.weight.slice() };
   KotoWalk.weightsFor(grid, gr.ok, pops);
   KotoWalk.weightsFor(grid, gr.ok, pops);
   assert.deepEqual(grid, gridCopy);
@@ -2097,4 +2097,439 @@ test('refLat：実データに city.json の lat0 を渡した結果は、渡さ
   assert.deepEqual(Array.from(gr2.m), Array.from(gr.m));
   assert.deepEqual(Array.from(gr2.ok), Array.from(gr.ok));
   assert.ok(graph.nodeCount === g2.nodeCount);
+});
+
+// ------------------------------------------------------------------ 車の物差し（費用が秒）と、メッシュ人口
+// notes/data-contract.md の「車の物差し（神山町で使う。江東区の結果は変えない）」。
+
+/**
+ * 手で答えを出せる小さな道：A(0,0) と B(1000,0) を結ぶ直通の道（1000 m、180 秒 = 時速 20 km）と、
+ * C(500,500) を通る回り道（A–C、C–B とも 707.1 m、各 40 秒 = 時速 63.6 km）。D(1000,1000) は B から北へ 1000 m（100 秒）。
+ * 距離なら直通（1000 m）、時間なら回り道（80 秒）が近い。
+ */
+function carNet() {
+  const nodes = [[0, 0], [1000, 0], [500, 500], [1000, 1000]];
+  const edges = [[0, 1, 10000], [0, 2, 7071], [2, 1, 7071], [1, 3, 10000]];
+  const json = makeWalkJson(nodes, edges);
+  json.t = [1800, 400, 400, 1000];
+  return json;
+}
+const A_ = 0, B_ = 1, C_ = 2, D_ = 3;
+
+test('車：費用が秒のとき、距離は長いが速い回り道が最短経路になる（距離のときは直通）', () => {
+  const json = carNet();
+  const g = KotoWalk.createGraph(json, { accessMPerSec: 5 });
+  assert.equal(g.costUnit, 'seconds');
+  assert.equal(g.accessMPerSec, 5);
+  const r = g.reachFrom(loc1(A_, 0), 1000);
+  assertClose(r.dist[B_], 80, 1e-9, 'A→B は回り道の 40 + 40 秒');
+  assertClose(r.dist[C_], 40, 1e-9);
+  assertClose(r.dist[D_], 180, 1e-9, 'A→D は 80 + 100 秒');
+  assert.deepEqual(Array.from(r.reached), [A_, C_, B_, D_]);
+  // 上限との比較は「以下」：80 秒ちょうどは届き、79.9 秒では届かない
+  assert.equal(g.reachFrom(loc1(A_, 0), 80).dist[B_], 80);
+  assert.equal(g.reachFrom(loc1(A_, 0), 79.9).dist[B_], Infinity);
+  // 届いた道の線も秒で判定する（両端が 80 秒以内の辺は A–C、C–B、A–B の3本）
+  const seg = g.reachedSegments(g.reachFrom(loc1(A_, 0), 80).dist, 80);
+  assert.equal(seg.length, 3 * 4);
+
+  // 同じ道を t なしで作ると距離（m）で、直通の 1000 m が最短
+  const jm = carNet();
+  delete jm.t;
+  const gm = KotoWalk.createGraph(jm);
+  assert.equal(gm.costUnit, 'meters');
+  const rm = gm.reachFrom(loc1(A_, 0), 5000);
+  assertClose(rm.dist[B_], 1000, 1e-9, '距離では直通');
+  assertClose(rm.dist[D_], 2000, 1e-9);
+});
+
+test('車：直線部分の費用は 直線距離 ÷ accessMPerSec（出発点と施設の両方）', () => {
+  const g = KotoWalk.createGraph(carNet(), { accessMPerSec: 5 });
+  // 出発点：A の 100 m 西。候補は min(100 + 20, 150) = 120 m 以内の A だけ
+  const o = mToLonLat(-100, 0);
+  const loc = g.locate(o.lon, o.lat);
+  assert.deepEqual(Array.from(loc.nodes), [A_]);
+  assertClose(loc.offsetM[0], 100, 0.05, '直線距離（m）');
+  assertClose(loc.nearestM, 100, 0.05);
+  assertClose(loc.offsetCost[0], loc.offsetM[0] / 5, 1e-4, '直線部分の費用（秒）= 100 m ÷ 5 m/秒');
+  // 施設：B の 50 m 東（候補は B だけ。50 ÷ 5 = 10 秒）と、D の上（0 秒）
+  const facs = [mToLonLat(1050, 0), mToLonLat(1000, 1000)];
+  const snap = KotoWalk.snapFacilities(g, facs);
+  assert.deepEqual(Array.from(snap.node), [B_, D_]);
+  assertClose(snap.offsetM[0], 50, 0.05);
+  assertClose(snap.offsetCost[0], snap.offsetM[0] / 5, 1e-4);
+  assertClose(snap.offsetCost[1], 0, 0.02);
+  const r = g.reachFrom(loc, 600);
+  assertClose(r.dist[A_], 20, 0.01, 'A までは直線部分の 20 秒');
+  assertClose(r.dist[B_], 100, 0.01, '20 + 80 秒');
+  const ft = KotoWalk.facilityCostFromDist(snap, r.dist, 600);
+  assert.equal(KotoWalk.facilityCostFromDist, KotoWalk.facilityMetersFromDist);
+  assertClose(ft[0], 20 + 80 + 10, 0.02, '出発点 → A（20 秒）→ 回り道（80 秒）→ B → 施設（10 秒）');
+  assertClose(ft[1], 20 + 180, 0.02);
+  // 上限は費用の単位：110 秒の施設は 109 秒では届かない
+  const ft2 = KotoWalk.facilityMetersFromDist(snap, g.reachFrom(loc, 109).dist, 109);
+  assert.equal(ft2[0], Infinity);
+  // 速さを変えると直線部分だけが変わる（10 m/秒なら 10 + 80 + 5 秒）
+  const g10 = KotoWalk.createGraph(carNet(), { accessMPerSec: 10 });
+  const loc10 = g10.locate(o.lon, o.lat);
+  const ft10 = KotoWalk.facilityMetersFromDist(KotoWalk.snapFacilities(g10, facs), g10.reachFrom(loc10, 600).dist, 600);
+  assertClose(ft10[0], 10 + 80 + 5, 0.02);
+});
+
+test('車：snapMaxM で結びつけの上限を変える（候補は min(d0 + 20, snapMaxM) m 以内）', () => {
+  // 一直線の道：ノード 0(0,0) – 1(0,10) – 2(0,30) – 3(0,200)
+  const json = makeWalkJson([[0, 0], [0, 10], [0, 30], [0, 200]], [[0, 1, 100], [1, 2, 200], [2, 3, 1700]]);
+  json.t = [10, 20, 170];
+  // 地点 P は ノード 0 の 200 m 西
+  const p = mToLonLat(-200, 0);
+  const gDef = KotoWalk.createGraph(json, { accessMPerSec: 4 });
+  assert.equal(gDef.snapMaxM, 150);
+  const l0 = gDef.locate(p.lon, p.lat);
+  assert.equal(l0.nodes.length, 0, '省くと 150 m：200 m 先のノードには結びつかない');
+  assert.equal(l0.nearestM, Infinity);
+  assert.equal(l0.offsetCost.length, 0);
+
+  const g = KotoWalk.createGraph(json, { accessMPerSec: 4, snapMaxM: 300 });
+  assert.equal(g.snapMaxM, 300);
+  const l = g.locate(p.lon, p.lat);
+  assertClose(l.nearestM, 200, 0.05);
+  // 候補の半径は min(200 + 20, 300) = 220 m：ノード 0（200 m）、1（200.2 m）、2（202.2 m）。ノード 3（282.8 m）は入らない
+  assert.deepEqual(Array.from(l.nodes), [0, 1, 2]);
+  for (let k = 0; k < 3; k++) assertClose(l.offsetCost[k], l.offsetM[k] / 4, 1e-4);
+  // nearest の既定の上限も snapMaxM
+  assert.equal(g.nearest(p.lon, p.lat).node, 0);
+  assert.equal(gDef.nearest(p.lon, p.lat).node, -1);
+
+  // d0 + 20 が snapMaxM を超えるとき、半径は snapMaxM で止まる：Q はノード 0 の 290 m 西
+  const q = mToLonLat(-290, 0);
+  const lq = g.locate(q.lon, q.lat);
+  assertClose(lq.nearestM, 290, 0.05);
+  // ノード 1 は sqrt(290² + 10²) = 290.17 m、ノード 2 は 291.55 m（300 以内）。どちらも入り、ノード 3 は入らない
+  assert.deepEqual(Array.from(lq.nodes), [0, 1, 2]);
+  const r = mToLonLat(-310, 0);
+  assert.equal(g.locate(r.lon, r.lat).nodes.length, 0, '310 m 先は 300 m を超えるので結びつかない');
+  // 費用が距離のグラフでも snapMaxM は効く
+  const jm = Object.assign({}, json);
+  delete jm.t;
+  const gm = KotoWalk.createGraph(jm, { snapMaxM: 300 });
+  assert.deepEqual(Array.from(gm.locate(p.lon, p.lat).nodes), [0, 1, 2]);
+  assert.deepEqual(Array.from(gm.locate(p.lon, p.lat).offsetCost), Array.from(gm.locate(p.lon, p.lat).offsetM));
+  // 正の有限の数でなければ RangeError
+  for (const bad of [0, -1, NaN, Infinity, '300']) {
+    assert.throws(() => KotoWalk.createGraph(json, { accessMPerSec: 4, snapMaxM: bad }), RangeError, String(bad));
+  }
+});
+
+test('車：費用が秒で accessMPerSec を渡さないと TypeError。t の長さ・値の検査。距離のときは accessMPerSec を使わない', () => {
+  const json = carNet();
+  assert.throws(() => KotoWalk.createGraph(json), TypeError);
+  assert.throws(() => KotoWalk.createGraph(json, {}), TypeError);
+  assert.throws(() => KotoWalk.createGraph(json, { refLat: 33.98 }), TypeError);
+  assert.throws(() => KotoWalk.createGraph(json, { accessMPerSec: '5' }), TypeError);
+  assert.throws(() => KotoWalk.createGraph(json, { accessMPerSec: 0 }), RangeError);
+  assert.throws(() => KotoWalk.createGraph(json, { accessMPerSec: -1 }), RangeError);
+  assert.throws(() => KotoWalk.createGraph(json, { accessMPerSec: Infinity }), RangeError);
+  assert.throws(() => KotoWalk.createGraph(Object.assign({}, json, { t: [1800, 400, 400] }), { accessMPerSec: 5 }), RangeError);
+  assert.throws(() => KotoWalk.createGraph(Object.assign({}, json, { t: [1800, 400, -1, 1000] }), { accessMPerSec: 5 }), RangeError);
+  assert.throws(() => KotoWalk.createGraph(Object.assign({}, json, { t: [1800, 400, NaN, 1000] }), { accessMPerSec: 5 }), RangeError);
+  // t がないときは accessMPerSec を渡しても使わない（費用は距離、offsetCost は offsetM と同じ）
+  const jm = carNet();
+  delete jm.t;
+  const g = KotoWalk.createGraph(jm, { accessMPerSec: 5 });
+  assert.equal(g.costUnit, 'meters');
+  assert.equal(g.accessMPerSec, null);
+  const o = mToLonLat(-100, 0);
+  const l = g.locate(o.lon, o.lat);
+  assert.deepEqual(Array.from(l.offsetCost), Array.from(l.offsetM));
+  assertClose(g.reachFrom(l, 5000).dist[B_], 1100, 0.05);
+});
+
+test('車：t のないデータでは、これまでと同じ結果（offsetCost = offsetM、options の有無、offsetCost のない loc・snap でも同じ）', () => {
+  const { nodes, edges } = randomGeometric(300, 2000, 3, 11);
+  const json = makeWalkJson(nodes, edges);
+  const g = KotoWalk.createGraph(json);
+  const g2 = KotoWalk.createGraph(json, { accessMPerSec: 1.234, snapMaxM: 150, refLat: 35.65 });
+  assert.equal(g.costUnit, 'meters');
+  const r = rng(5);
+  const facs = [];
+  for (let i = 0; i < 40; i++) facs.push(mToLonLat(r() * 2000, r() * 2000));
+  const snap = KotoWalk.snapFacilities(g, facs);
+  const snap2 = KotoWalk.snapFacilities(g2, facs);
+  assert.deepEqual(Array.from(snap.offsetCost), Array.from(snap.offsetM));
+  assert.deepEqual(snap2, snap);
+  const oldSnap = { start: snap.start, node: snap.node, offsetM: snap.offsetM };   // これまでの形（offsetCost なし）
+  for (let k = 0; k < 20; k++) {
+    const p = mToLonLat(r() * 2000, r() * 2000);
+    const l = g.locate(p.lon, p.lat);
+    assert.deepEqual(Array.from(l.offsetCost), Array.from(l.offsetM));
+    const d1 = Float32Array.from(g.reachFrom(l, 800).dist);
+    const f1 = KotoWalk.facilityMetersFromDist(snap, d1, 800);
+    const d2 = Float32Array.from(g2.reachFrom(g2.locate(p.lon, p.lat), 800).dist);
+    const oldLoc = { nodes: l.nodes, offsetM: l.offsetM, nearestM: l.nearestM };
+    const d3 = Float32Array.from(g.reachFrom(oldLoc, 800).dist);
+    assert.deepEqual(d2, d1);
+    assert.deepEqual(d3, d1);
+    assert.deepEqual(KotoWalk.facilityMetersFromDist(oldSnap, d1, 800), f1);
+  }
+  // t = d（0.1 秒 = 0.1 m）、accessMPerSec = 1 の車のグラフは、数値として同じ結果になる（秒の経路が距離の経路と同じ計算をしている）
+  const jt = Object.assign({}, json, { t: json.e.filter((_, i) => i % 3 === 2) });
+  const gt = KotoWalk.createGraph(jt, { accessMPerSec: 1 });
+  assert.equal(gt.costUnit, 'seconds');
+  const snapT = KotoWalk.snapFacilities(gt, facs);
+  assert.deepEqual(Array.from(snapT.offsetCost), Array.from(snap.offsetCost));
+  const blocks = {
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', properties: { pop: 100, cx: LON0, cy: LAT0 },
+      geometry: { type: 'Polygon', coordinates: [[[LON0, LAT0], [LON0 + 0.02, LAT0], [LON0 + 0.02, LAT0 + 0.02], [LON0, LAT0 + 0.02], [LON0, LAT0]]] } }]
+  };
+  const grid = KotoWalk.buildGrid(blocks, 200);
+  const grM = KotoWalk.gridReach(g, snap, grid, 600);
+  const grT = KotoWalk.gridReach(gt, snapT, grid, 600);
+  assert.deepEqual(grT, grM);
+  assert.equal(grM.maxCost, 600);
+  assert.equal(grM.maxM, 600);
+});
+
+test('実データ：江東区の walk.json（t なし）は、t = d・accessMPerSec = 1 の車のグラフと gridReach が1ビットも違わない', () => {
+  const { walkJson, facilities, grid, gr, graph } = realData();
+  assert.equal(graph.costUnit, 'meters');
+  const t = new Array(walkJson.e.length / 3);
+  for (let i = 0; i < t.length; i++) t[i] = walkJson.e[3 * i + 2];
+  const gt = KotoWalk.createGraph(Object.assign({}, walkJson, { t }), { accessMPerSec: 1 });
+  const snapT = KotoWalk.snapFacilities(gt, facilities);
+  const grT = KotoWalk.gridReach(gt, snapT, grid, 1200);
+  assert.deepEqual(Array.from(grT.start), Array.from(gr.start));
+  assert.deepEqual(Array.from(grT.fac), Array.from(gr.fac));
+  assert.deepEqual(Array.from(grT.m), Array.from(gr.m));
+  assert.deepEqual(Array.from(grT.ok), Array.from(gr.ok));
+  assert.deepEqual(Array.from(grT.weight), Array.from(gr.weight));
+});
+
+// ------------------------------------------------------------------ cost: 'meters'（車の道のネットワークを、徒歩の物差しで数える）
+// notes/data-contract.md の「車の物差し」：createGraph に cost: 'meters' を渡すと、t があっても辺の費用は距離、直線部分も距離。
+
+test("cost: 'meters'：t があっても距離で数える（回り道ではなく直通が最短。直線部分も距離）。accessMPerSec は要らない", () => {
+  const json = deepFreeze(carNet());
+  const g = KotoWalk.createGraph(json, { cost: 'meters' });
+  assert.equal(g.costUnit, 'meters');
+  assert.equal(g.accessMPerSec, null);
+  assert.equal(g.snapMaxM, 150);
+  const r = g.reachFrom(loc1(A_, 0), 5000);
+  assertClose(r.dist[B_], 1000, 1e-9, '距離では直通の 1000 m（時間では回り道）');
+  assertClose(r.dist[C_], 707.1, 1e-4);
+  assertClose(r.dist[D_], 2000, 1e-9);
+  // 直線部分も距離：A の 100 m 西の地点 → offsetCost は offsetM と同じ
+  const o = mToLonLat(-100, 0);
+  const l = g.locate(o.lon, o.lat);
+  assert.deepEqual(Array.from(l.offsetCost), Array.from(l.offsetM));
+  assertClose(g.reachFrom(l, 5000).dist[B_], 1100, 0.05);
+  // 施設の直線部分も距離
+  const facs = [mToLonLat(1050, 0)];
+  const snap = KotoWalk.snapFacilities(g, facs);
+  assert.deepEqual(Array.from(snap.offsetCost), Array.from(snap.offsetM));
+  assertClose(KotoWalk.facilityMetersFromDist(snap, g.reachFrom(l, 5000).dist, 5000)[0], 1150, 0.1);
+  // accessMPerSec を渡しても使わない
+  const g2 = KotoWalk.createGraph(json, { cost: 'meters', accessMPerSec: 5 });
+  assert.equal(g2.accessMPerSec, null);
+  assertClose(g2.reachFrom(l, 5000).dist[B_], 1100, 0.05);
+  // 渡さないときは、これまでどおり t があれば秒
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5 }).costUnit, 'seconds');
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5, cost: undefined }).costUnit, 'seconds');
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5, cost: null }).costUnit, 'seconds');
+});
+
+test("cost: 'meters'：t を取り除いたデータと1ビットも違わない（locate・reachFrom・reachedSegments・snapFacilities・gridReach）。snapMaxM・refLat も効く", () => {
+  const { nodes, edges } = randomGeometric(300, 2000, 3, 23);
+  const plain = makeWalkJson(nodes, edges);
+  const r0 = rng(9);
+  const withT = Object.assign({}, plain, { t: plain.e.filter((_, i) => i % 3 === 2).map(() => 1 + Math.floor(r0() * 500)) });
+  deepFreeze(withT);
+  for (const opts of [{}, { snapMaxM: 300 }, { refLat: 33.98, snapMaxM: 300 }]) {
+    const gm = KotoWalk.createGraph(withT, Object.assign({ cost: 'meters' }, opts));
+    const gp = KotoWalk.createGraph(plain, opts);
+    assert.equal(gm.costUnit, 'meters');
+    assert.equal(gm.snapMaxM, gp.snapMaxM);
+    assert.equal(gm.refLat, gp.refLat);
+    const r = rng(4);
+    const facs = [];
+    for (let i = 0; i < 40; i++) facs.push(mToLonLat(r() * 2000, r() * 2000));
+    const sm = KotoWalk.snapFacilities(gm, facs);
+    const sp = KotoWalk.snapFacilities(gp, facs);
+    assert.deepEqual(sm, sp);
+    for (let k = 0; k < 15; k++) {
+      const p = mToLonLat(r() * 2200 - 100, r() * 2200 - 100);
+      const lm = gm.locate(p.lon, p.lat);
+      const lp = gp.locate(p.lon, p.lat);
+      assert.deepEqual(lm, lp);
+      const dm = Float32Array.from(gm.reachFrom(lm, 700).dist);
+      const segm = gm.reachedSegments(dm, 700);
+      const dp = Float32Array.from(gp.reachFrom(lp, 700).dist);
+      assert.deepEqual(dm, dp);
+      assert.deepEqual(segm, gp.reachedSegments(dp, 700));
+      assert.deepEqual(KotoWalk.facilityMetersFromDist(sm, dm, 700), KotoWalk.facilityMetersFromDist(sp, dp, 700));
+    }
+    const blocks = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { pop: 100, cx: LON0, cy: LAT0 },
+        geometry: { type: 'Polygon', coordinates: [[[LON0, LAT0], [LON0 + 0.02, LAT0], [LON0 + 0.02, LAT0 + 0.02], [LON0, LAT0 + 0.02], [LON0, LAT0]]] } }]
+    };
+    const grid = KotoWalk.buildGrid(blocks, 200, opts.refLat ? { refLat: opts.refLat } : undefined);
+    assert.deepEqual(KotoWalk.gridReach(gm, sm, grid, 600), KotoWalk.gridReach(gp, sp, grid, 600));
+  }
+});
+
+test("cost: 'meters'：t は読まない（長さや値が不正でも例外にしない）。入力を書き換えない。'meters' 以外の値は RangeError", () => {
+  const json = carNet();
+  const bad = Object.assign({}, json, { t: [1800, 400] });
+  assert.equal(KotoWalk.createGraph(bad, { cost: 'meters' }).costUnit, 'meters');
+  assert.equal(KotoWalk.createGraph(Object.assign({}, json, { t: [NaN, -1, 0, 1] }), { cost: 'meters' }).costUnit, 'meters');
+  assert.throws(() => KotoWalk.createGraph(bad, { accessMPerSec: 5 }), RangeError, '渡さないときの t の検査は、これまでどおり');
+  const snap = JSON.stringify(json);
+  KotoWalk.createGraph(json, { cost: 'meters' });
+  assert.equal(JSON.stringify(json), snap);
+  for (const v of ['seconds', 'm', 'METERS', '', 0, 1, true, {}]) {
+    assert.throws(() => KotoWalk.createGraph(json, { cost: v, accessMPerSec: 5 }), RangeError, String(v));
+  }
+  // t のないデータ（江東区の walk.json の形）では、渡しても渡さなくても同じ
+  const jm = carNet();
+  delete jm.t;
+  const a = KotoWalk.createGraph(jm, { cost: 'meters' });
+  const b = KotoWalk.createGraph(jm);
+  assert.deepEqual(Array.from(a.reachFrom(loc1(A_, 0), 5000).dist), Array.from(b.reachFrom(loc1(A_, 0), 5000).dist));
+});
+
+test("実データ：神山町の net.json を cost: 'meters' で（徒歩、80 m/分）。t を取り除いたものと gridReach が1ビットも違わず、用意した地点から届く施設数が記録の値と一致", () => {
+  const dir = path.join(__dirname, '..', 'site', 'data', 'kamiyama');
+  const net = JSON.parse(fs.readFileSync(path.join(dir, 'net.json'), 'utf8'));
+  const city = JSON.parse(fs.readFileSync(path.join(dir, 'city.json'), 'utf8'));
+  const fac = JSON.parse(fs.readFileSync(path.join(dir, 'facilities.json'), 'utf8'));
+  const mesh = JSON.parse(fs.readFileSync(path.join(dir, 'mesh.json'), 'utf8'));
+  const blocks = JSON.parse(fs.readFileSync(path.join(dir, 'blocks.geojson'), 'utf8'));
+  const tr = city.travels.find((t) => t.mode === 'walk');
+  const opts = { refLat: city.lat0, snapMaxM: tr.snapMaxM };
+  const g = KotoWalk.createGraph(net, Object.assign({ cost: 'meters' }, opts));
+  assert.equal(g.costUnit, 'meters');
+  const plain = Object.assign({}, net);
+  delete plain.t;
+  const gp = KotoWalk.createGraph(plain, opts);
+  const snap = KotoWalk.snapFacilities(g, fac);
+  assert.deepEqual(snap, KotoWalk.snapFacilities(gp, fac));
+  const grid = KotoWalk.gridFromMesh(mesh, blocks);
+  const maxC = Math.max(...tr.minutes) * tr.mPerMin;
+  const gr = KotoWalk.gridReach(g, snap, grid, maxC);
+  const grp = KotoWalk.gridReach(gp, KotoWalk.snapFacilities(gp, fac), grid, maxC);
+  assert.deepEqual(Array.from(gr.start), Array.from(grp.start));
+  assert.deepEqual(Array.from(gr.fac), Array.from(grp.fac));
+  assert.deepEqual(Array.from(gr.m), Array.from(grp.m));
+  assert.deepEqual(Array.from(gr.weight), Array.from(grp.weight));
+  // 道に結びつかないメッシュの人口は車と同じ 4 人（notes/kamiyama-data-report.md）
+  let lost = 0;
+  for (let i = 0; i < gr.ok.length; i++) if (!gr.ok[i]) lost += grid.weight[i];
+  assert.equal(lost, 4);
+  // 用意した地点から歩いて 5・10・15 分で届く施設数（notes/kamiyama-data-report.md の表。scripts/kamiyama/check_reach.py の値）
+  const want = { '神領（役場）': [8, 10, 16], '阿野（広野）': [2, 5, 5], '阿野（阿川）': [2, 3, 4], '鬼籠野': [0, 0, 0], '下分': [0, 0, 2], '上分': [2, 2, 3] };
+  for (const p of city.presets) {
+    const loc = g.locate(p.lon, p.lat);
+    const fm = KotoWalk.facilityMetersFromDist(snap, g.reachFrom(loc, maxC).dist, maxC);
+    const got = tr.minutes.map((m) => Array.from(fm).filter((v) => v <= m * tr.mPerMin).length);
+    assert.deepEqual(got, want[p.name], p.name);
+  }
+});
+
+/** 2つの正方形の区域：0 は経度 0〜0.01 度、1 は 0.01〜0.02 度（緯度はどちらも 0〜0.01 度）。原点は (LON0, LAT0)。 */
+function twoSquares() {
+  const sq = (x0, x1) => [[[LON0 + x0, LAT0], [LON0 + x1, LAT0], [LON0 + x1, LAT0 + 0.01], [LON0 + x0, LAT0 + 0.01], [LON0 + x0, LAT0]]];
+  return {
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: { name: '甲', pop: 100 }, geometry: { type: 'Polygon', coordinates: sq(0, 0.01) } },
+      { type: 'Feature', properties: { name: '乙', pop: 50 }, geometry: { type: 'MultiPolygon', coordinates: [sq(0.01, 0.02)] } }
+    ]
+  };
+}
+
+test('gridFromMesh：地点はメッシュの中心、重みは人口、block は中心を含む区域（どれにも入らなければ -1）、fixedWeight', () => {
+  const blocks = deepFreeze(twoSquares());
+  const mesh = deepFreeze({
+    meta: { source: 'test' }, size_m: 250,
+    cells: [
+      [5134000011, LON0 + 0.005, LAT0 + 0.005, 12],    // 甲
+      [5134000012, LON0 + 0.015, LAT0 + 0.002, 7],     // 乙
+      [5134000013, LON0 + 0.03, LAT0 + 0.005, 3],      // どれにも入らない（東の外）
+      [5134000014, LON0 + 0.005, LAT0 - 0.001, 1],     // どれにも入らない（南の外）
+      [5134000021, LON0 + 0.019, LAT0 + 0.009, 0]      // 乙（人口 0 も受け付ける）
+    ]
+  });
+  const bsnap = JSON.stringify(blocks);
+  const msnap = JSON.stringify(mesh);
+  const g = KotoWalk.gridFromMesh(mesh, blocks);
+  assert.deepEqual(Array.from(g.block), [0, 1, -1, -1, 1]);
+  assert.deepEqual(Array.from(g.weight), [12, 7, 3, 1, 0]);
+  assert.deepEqual(Array.from(g.lon), mesh.cells.map((c) => c[1]));
+  assert.deepEqual(Array.from(g.lat), mesh.cells.map((c) => c[2]));
+  assert.deepEqual(g.code, mesh.cells.map((c) => c[0]));
+  assert.equal(g.fixedWeight, true);
+  assert.ok(g.lon instanceof Float64Array && g.lat instanceof Float64Array && g.block instanceof Int32Array && g.weight instanceof Float64Array);
+  assert.equal(JSON.stringify(blocks), bsnap);
+  assert.equal(JSON.stringify(mesh), msnap);
+  // 区域を渡さなければ、すべて -1
+  assert.deepEqual(Array.from(KotoWalk.gridFromMesh(mesh).block), [-1, -1, -1, -1, -1]);
+  // 空のメッシュ
+  assert.equal(KotoWalk.gridFromMesh({ cells: [] }, blocks).lon.length, 0);
+  // 入力の検査
+  assert.throws(() => KotoWalk.gridFromMesh({}, blocks), TypeError);
+  assert.throws(() => KotoWalk.gridFromMesh({ cells: [[1, LON0, LAT0, -1]] }, blocks), RangeError);
+  assert.throws(() => KotoWalk.gridFromMesh({ cells: [[1, LON0, LAT0, NaN]] }, blocks), RangeError);
+  assert.throws(() => KotoWalk.gridFromMesh({ cells: [[1, 'x', LAT0, 1]] }, blocks), RangeError);
+  assert.throws(() => KotoWalk.gridFromMesh({ cells: [[1, LON0, LAT0]] }, blocks), RangeError);
+});
+
+test('gridReach：fixedWeight または block = -1 のときは配り直さず、ok = 1 の点は grid.weight のまま、ok = 0 の点は 0', () => {
+  // 道：(0,0)–(500,0)。施設は (500,0)
+  const json = makeWalkJson([[0, 0], [500, 0]], [[0, 1, 5000]]);
+  json.t = [450];                               // 500 m を 45 秒（時速 40 km）
+  const g = KotoWalk.createGraph(json, { accessMPerSec: 20 / 3.6 });
+  const snap = KotoWalk.snapFacilities(g, [mToLonLat(500, 0)]);
+  // 地点：0 は道の上、1 は道から 100 m 北（直線部分 18 秒）、2 は道から 1 km 北（結びつかない）
+  const pts = [mToLonLat(0, 0), mToLonLat(0, 100), mToLonLat(0, 1000)];
+  const lon = Float64Array.from(pts, (p) => p.lon);
+  const lat = Float64Array.from(pts, (p) => p.lat);
+  const weight = Float64Array.of(10, 20, 30);
+
+  // 1. fixedWeight: true（block は同じ区域 0）：配り直さない
+  const gFixed = { lon, lat, block: Int32Array.of(0, 0, 0), weight, fixedWeight: true };
+  const r1 = KotoWalk.gridReach(g, snap, gFixed, 60);
+  assert.deepEqual(Array.from(r1.ok), [1, 1, 0]);
+  assert.deepEqual(Array.from(r1.weight), [10, 20, 0]);
+  assert.equal(r1.maxM, 60);
+  assert.equal(r1.maxCost, 60);
+  assertClose(r1.m[0], 45, 0.01);
+  // 地点 1 は 18 + 45 = 63 秒で、上限 60 秒では届かない
+  assert.equal(r1.start[2] - r1.start[1], 0);
+  const r1b = KotoWalk.gridReach(g, snap, gFixed, 70);
+  assertClose(r1b.m[r1b.start[1]], 18 + 45, 0.05);
+  assert.deepEqual(Array.from(KotoWalk.countReach(r1b, Uint8Array.of(1), 60)), [1, 0, 0]);
+  assert.deepEqual(Array.from(KotoWalk.countReach(r1b, Uint8Array.of(1), 63.1)), [1, 1, 0]);
+  assert.throws(() => KotoWalk.countReach(r1b, Uint8Array.of(1), 70.1), RangeError);
+
+  // 2. fixedWeight がなく、block に -1 を含む：配り直さない
+  const gNeg = { lon, lat, block: Int32Array.of(0, -1, 0), weight };
+  assert.deepEqual(Array.from(KotoWalk.gridReach(g, snap, gNeg, 60).weight), [10, 20, 0]);
+
+  // 3. 比べるため：fixedWeight がなく block がすべて 0 以上なら、これまでどおり区域ごとに配り直す（60 を ok = 1 の 2 点に 30 ずつ）
+  const gBlocks = { lon, lat, block: Int32Array.of(0, 0, 0), weight };
+  assert.deepEqual(Array.from(KotoWalk.gridReach(g, snap, gBlocks, 60).weight), [30, 30, 0]);
+  // fixedWeight: false も配り直す
+  assert.deepEqual(Array.from(KotoWalk.gridReach(g, snap, Object.assign({}, gBlocks, { fixedWeight: false }), 60).weight), [30, 30, 0]);
+
+  // 4. gridFromMesh の結果をそのまま渡す（区域の外のメッシュも含む）。道に結びつかないメッシュの人口は ok = 0 の点の grid.weight の合計
+  const mesh = { cells: pts.map((p, i) => [100 + i, p.lon, p.lat, [10, 20, 30][i]]) };
+  const mg = KotoWalk.gridFromMesh(mesh, twoSquares());
+  const r4 = KotoWalk.gridReach(g, snap, mg, 60);
+  assert.deepEqual(Array.from(r4.weight), [10, 20, 0]);
+  let lost = 0;
+  for (let i = 0; i < r4.ok.length; i++) if (!r4.ok[i]) lost += mg.weight[i];
+  assert.equal(lost, 30);
+  // 人口の重みで割合を出すと、ok = 0 のメッシュの人口は入らない
+  assert.deepEqual(KotoWalk.shareBelow(KotoWalk.countReach(r4, null, 60), r4.weight, 1), { below: 20 / 30, equal: 10 / 30 });
 });

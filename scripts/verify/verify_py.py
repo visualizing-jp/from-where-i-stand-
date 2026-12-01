@@ -16,6 +16,14 @@ notes/data-contract.md の定義だけから書き起こしてある。walk.js �
   中央値は、n が奇数なら小さい順の中央の値、偶数なら中央の2つの平均、n=0 なら min・median・max は NaN）から block_stats を書き、
   全大区分・5/10/15分と、大区分「子育て」だけ・10分の4通りを出す。中央値は statistics.median（JS の実装とは別の求め方）。
 
+車の物差し（13）: データ契約の「車の物差し」の節（net.json の t、createGraph の accessMPerSec・snapMaxM、
+  費用 = 秒、直線部分の費用 = 直線距離 ÷ accessMPerSec、候補ノード = min(d0 + 20, snapMaxM) m 以内）だけから書いた。
+  題材は、江東区の walk.json に辺ごとの所要時間 t を次の規則で付けた合成のネットワーク（神山町の net.json はまだないため）:
+    辺の番号 i（e の並び）を 3 で割った余りが 0・1・2 のとき 時速 40・30・20 km。
+    t（0.1 秒単位の整数）= max(1, 四捨五入(d × 3.6 ÷ 時速))。d はデシメートル。整数だけで計算する（(2·d·36 + 10v) // (20v)）。
+  施設と地点（1〜3 と同じ 10 地点、格子点）は江東区のもの。直線部分は時速 20 km、snapMaxM = 300 m、上限は 3 分・5 分（180・300 秒）。
+  道沿いの最短時間は、地点では heapq の Dijkstra（候補の組ごとに定義の式どおり）、格子点では scipy の Dijkstra。
+
 使い方: python3 -I scripts/verify/verify_py.py [--out scripts/verify/out/py.json]
 """
 import argparse
@@ -52,6 +60,14 @@ POINT_NAME = '経度139.81088・緯度35.66534'
 AGE_KEYS = ['u15', 'a15_64', 'a65', 'a75']
 AGE_TOTALS = {'u15': 66472, 'a15_64': 341695, 'a65': 109993, 'a75': 54654}   # データ契約の「町丁目の合計」
 CHILDCARE_CAT = '子育て'
+# ---- 13: 車の物差し（合成のネットワーク） ----
+CAR_KMH_BY_MOD3 = [40, 30, 20]     # 辺の番号を 3 で割った余り 0・1・2 の速さ（km/h）
+CAR_ACCESS_KMH = 20                # 直線部分の速さ
+CAR_ACCESS_M_PER_SEC = CAR_ACCESS_KMH * 1000 / 3600
+CAR_SNAP_MAX_M = 300
+CAR_MINUTES = [3, 5]
+CAR_MAX_S = 300
+CAR_EXT_S = CAR_MAX_S + 2.0         # 診断用に、上限より少し外側まで時間を記録する
 
 
 def dist_m(lon1, lat1, lon2, lat2):
@@ -316,6 +332,121 @@ def grid_walk(grid_cand, F, mat):
     return out
 
 
+# ---- 13: 車の物差し ------------------------------------------------------------
+def car_times(walk):
+    """合成の規則で辺ごとの所要時間 t（0.1 秒単位の整数）を作る。t = max(1, round_half_up(d * 3.6 / v))。"""
+    e = walk['e']
+    t = []
+    for i in range(len(e) // 3):
+        d = e[3 * i + 2]
+        v = CAR_KMH_BY_MOD3[i % 3]
+        num, den = d * 36, v * 10            # d * 3.6 / v = (d * 36) / (v * 10)
+        t.append(max(1, (2 * num + den) // (2 * den)))
+    return t
+
+
+def locate_snap(qlon, qlat, nlon, nlat, snap_max):
+    """候補ノード（上限 snap_max）。戻り値 (nodes, offsets_m, d0)。d0 > snap_max なら ([], [], None)。"""
+    d = dist_m(qlon, qlat, nlon, nlat)
+    d0 = float(d.min())
+    if d0 > snap_max:
+        return [], [], None
+    lim = min(d0 + SNAP_MARGIN_M, snap_max)
+    idx = np.flatnonzero(d <= lim)
+    return idx.tolist(), d[idx].tolist(), d0
+
+
+def car_section(walk, facs, feats, pts, grid_lonlat, nlon, nlat):
+    t = car_times(walk)
+    e = np.array(walk['e'], dtype=np.int64).reshape(-1, 3)
+    u, v = e[:, 0], e[:, 1]
+    sec = np.array(t, dtype=np.float64) / 10.0                        # 0.1 秒 -> 秒
+    n = len(nlon)
+    adj = [[] for _ in range(n)]
+    for a, b, w in zip(u.tolist(), v.tolist(), sec.tolist()):
+        adj[a].append((b, w))
+        adj[b].append((a, w))
+    mat = sp.csr_array((sec, (u, v)), shape=(n, n))
+    acc = CAR_ACCESS_M_PER_SEC
+    ids = [f['id'] for f in facs]
+    # 施設の候補（直線部分は秒に直す）
+    fcand = []
+    for f in facs:
+        nodes, offs, _ = locate_snap(f['lon'], f['lat'], nlon, nlat, CAR_SNAP_MAX_M)
+        fcand.append([(b, o / acc) for b, o in zip(nodes, offs)])
+    fidx = np.array([i for i, c in enumerate(fcand) for _ in c], dtype=np.int64)
+    fnode = np.array([b for c in fcand for b, _ in c], dtype=np.int64)
+    fofs = np.array([o for c in fcand for _, o in c], dtype=np.float64)
+
+    origins = []
+    selfcheck = 0.0
+    for name, cx, cy, bi in pts:
+        nodes, offs, d0 = locate_snap(cx, cy, nlon, nlat, CAR_SNAP_MAX_M)
+        ocost = [o / acc for o in offs]
+        best = {}
+        for a, oa in zip(nodes, ocost):                               # 定義の式: min over (a, b) [直線(O,a) + 道(a,b) + 直線(b,F)]
+            if oa > CAR_EXT_S:
+                continue
+            D = dijkstra(adj, a, CAR_EXT_S - oa)
+            for fi, cands in enumerate(fcand):
+                for b, ob in cands:
+                    db = D.get(b)
+                    if db is None:
+                        continue
+                    tt = oa + db + ob
+                    if tt <= CAR_EXT_S and tt < best.get(fi, math.inf):
+                        best[fi] = tt
+        if nodes:                                                     # 自己検証（scipy）
+            D2 = csg.dijkstra(mat, directed=False, indices=nodes, limit=CAR_EXT_S)
+            bb = np.full(len(ids), np.inf)
+            for r, oa in enumerate(ocost):
+                np.minimum.at(bb, fidx, oa + D2[r][fnode] + fofs)
+            for fi in range(len(ids)):
+                x = best.get(fi)
+                y = bb[fi] if bb[fi] <= CAR_EXT_S else None
+                assert (x is None) == (y is None) or abs((x if x is not None else CAR_EXT_S) - (y if y is not None else CAR_EXT_S)) < 0.01, (name, fi, x, y)
+                if x is not None and y is not None:
+                    selfcheck = max(selfcheck, abs(x - y))
+        o = dict(name=name, nodes=nodes, offsetM=offs, offsetCost=ocost, d0=d0,
+                 time_ext={str(ids[fi]): tt for fi, tt in best.items()}, reach={})
+        for m in CAR_MINUTES:
+            o['reach'][str(m)] = sorted(ids[fi] for fi, tt in best.items() if tt <= m * 60)
+        origins.append(o)
+
+    # 格子点（江東区の格子。候補は snapMaxM = 300 m で結び直す）
+    glon, glat = grid_lonlat
+    gcand = []
+    for x, y in zip(glon, glat):
+        nodes, offs, _ = locate_snap(x, y, nlon, nlat, CAR_SNAP_MAX_M)
+        gcand.append([(a, o / acc) for a, o in zip(nodes, offs)])
+    ok = [1 if c else 0 for c in gcand]
+    need = sorted({a for c in gcand for a, _ in c})
+    cache = {}
+    CH = 200
+    for s0 in range(0, len(need), CH):
+        chunk = need[s0:s0 + CH]
+        D = csg.dijkstra(mat, directed=False, indices=chunk, limit=CAR_EXT_S)
+        for r, a in enumerate(chunk):
+            cache[a] = D[r][fnode]
+        del D
+    gfac = []
+    for c in gcand:
+        bb = np.full(len(ids), np.inf)
+        for a, oa in c:
+            np.minimum.at(bb, fidx, oa + cache[a] + fofs)
+        sel = np.flatnonzero(bb <= CAR_EXT_S)
+        gfac.append([[ids[i], float(bb[i])] for i in sel])
+    counts = {str(m): [sum(1 for _, tt in lst if tt <= m * 60) for lst in gfac] for m in CAR_MINUTES}
+    by_class = [sum(t[i] for i in range(k, len(t), 3)) for k in range(3)]
+    out = dict(rule=dict(kmh_by_mod3=CAR_KMH_BY_MOD3, access_kmh=CAR_ACCESS_KMH, access_m_per_sec=acc,
+                         snap_max_m=CAR_SNAP_MAX_M, minutes=CAR_MINUTES, max_s=CAR_MAX_S, ext_s=CAR_EXT_S),
+               t_count=len(t), t_sum=sum(t), t_sum_by_mod3=by_class, t_ones=sum(1 for x in t if x == 1),
+               fac=dict(ids=ids, nodes=[[b for b, _ in c] for c in fcand], offsetCost=[[o for _, o in c] for c in fcand]),
+               origins=origins,
+               grid=dict(n=len(glon), ok=ok, counts=counts, fac=[[[f, round(tt, 4)] for f, tt in lst] for lst in gfac]))
+    return out, selfcheck
+
+
 def main():
     global M_PER_DEG_LON, SPEED, GRID_STEP_M
     ap = argparse.ArgumentParser()
@@ -437,6 +568,10 @@ def main():
                            conditions={'%s_%d' % (cat, m): dict(cat=cat, minutes=m, **block_stats(grid['block'], grid['ok'], c, nb))
                                        for cat, m, c in stats_conds})
 
+    # ---- 13: 車の物差し（合成のネットワーク） ---------------------------------------------
+    t13 = time.time()
+    car, car_selfcheck = car_section(walk, facs, feats, pts, (grid['lon'], grid['lat']), nlon, nlat)
+
     out = dict(
         impl='py', constants=dict(M_PER_DEG_LON=M_PER_DEG_LON, M_PER_DEG_LAT=M_PER_DEG_LAT, SPEED=SPEED),
         fac=fac_cand, origins=origins, walk_ext=walk_ext, circle_ext=circle_ext,
@@ -446,7 +581,7 @@ def main():
         grid_counts=counts, grid_fac=[[[f, round(d, 4)] for f, d in lst] for lst in gridfac_ext], share=share,
         age=dict(weights=age_w, weight_sum=age_w_sum, block_sum=age_block_sum, pop_weights=pop_w, pop_weight_sum=float(np.sum(pop_w)),
                  synthetic=synthetic, share=share_age, childcare=dict(n_facilities=len(cc_ids), counts=cc_counts, share=share_cc)),
-        block_stats=block_stats_out)
+        block_stats=block_stats_out, car=car)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
@@ -462,6 +597,10 @@ def main():
               'walk', [len(o['walk'][str(m)]) for m in MINUTES], 'circle', [len(o['circle'][str(m)]) for m in MINUTES])
     print('age weight sums', {k: round(v, 6) for k, v in age_w_sum.items()}, 'block sums', age_block_sum,
           'pop-weights sum', float(np.sum(pop_w)), 'childcare facilities', len(cc_ids))
+    print('13 car: t edges', car['t_count'], 't sum', car['t_sum'], 't=1 edges', car['t_ones'], 'grid ok=1', sum(car['grid']['ok']),
+          'self-check heapq vs scipy max diff s', car_selfcheck, '(%.1fs)' % (time.time() - t13))
+    for o in car['origins']:
+        print('  ', o['name'], 'cands', len(o['nodes']), 'reach', [len(o['reach'][str(m)]) for m in CAR_MINUTES])
     print('elapsed %.1fs' % (time.time() - t0))
 
 

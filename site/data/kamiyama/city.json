@@ -1,0 +1,162 @@
+{
+  "id": "kamiyama",
+  "name": "神山町",
+  "title": "神山町の公共施設　俯瞰と主観",
+  "words": {
+    "resident": "町民",
+    "inside": "町内",
+    "whole": "町全体",
+    "outside": "町外",
+    "border": "町境",
+    "compare": "町全体"
+  },
+  "lat0": 33.98,
+  "travel": {
+    "mode": "car",
+    "label": "車",
+    "verb": "車で",
+    "minutes": [
+      5,
+      10,
+      15
+    ],
+    "defaultMinutes": 10,
+    "accessKmh": 20,
+    "circleKmh": 40,
+    "snapMaxM": 300,
+    "note": "国道は時速 40 km、県道 30〜35 km、細い町道 20 km と仮定",
+    "caveat": "車を運転できる人にとっての数です",
+    "roads": "車の通れる道",
+    "listOrder": "かかる分数の短い順",
+    "network": "車の道のネットワーク"
+  },
+  "travels": [
+    {
+      "mode": "car",
+      "label": "車",
+      "verb": "車で",
+      "minutes": [
+        5,
+        10,
+        15
+      ],
+      "defaultMinutes": 10,
+      "accessKmh": 20,
+      "circleKmh": 40,
+      "snapMaxM": 300,
+      "note": "国道は時速 40 km、県道 30〜35 km、細い町道 20 km と仮定",
+      "caveat": "車を運転できる人にとっての数です",
+      "roads": "車の通れる道",
+      "listOrder": "かかる分数の短い順",
+      "network": "車の道のネットワーク"
+    },
+    {
+      "mode": "walk",
+      "label": "徒歩",
+      "verb": "歩いて",
+      "minutes": [
+        5,
+        10,
+        15
+      ],
+      "defaultMinutes": 10,
+      "mPerMin": 80,
+      "snapMaxM": 300,
+      "roads": "歩ける道",
+      "listOrder": "歩く分数の短い順",
+      "network": "車の道のネットワーク",
+      "note": "80 m を1分として計算。車の通れる道を歩くものとして数えています"
+    }
+  ],
+  "categories": [
+    "役場・公民館・集会所",
+    "学校",
+    "医療",
+    "子ども",
+    "介護・障害"
+  ],
+  "neighborLabels": [
+    "徳島市",
+    "吉野川市",
+    "美馬市",
+    "上勝町",
+    "佐那河内村",
+    "石井町",
+    "那賀町"
+  ],
+  "presets": [
+    {
+      "name": "神領（役場）",
+      "lon": 134.35042,
+      "lat": 33.96727
+    },
+    {
+      "name": "阿野（広野）",
+      "lon": 134.401563,
+      "lat": 34.026042
+    },
+    {
+      "name": "阿野（阿川）",
+      "lon": 134.354688,
+      "lat": 34.005208
+    },
+    {
+      "name": "鬼籠野",
+      "lon": 134.395312,
+      "lat": 33.980208
+    },
+    {
+      "name": "下分",
+      "lon": 134.320312,
+      "lat": 33.963542
+    },
+    {
+      "name": "上分",
+      "lon": 134.282813,
+      "lat": 33.957292
+    }
+  ],
+  "population": {
+    "method": "mesh",
+    "age": false,
+    "note": "令和2年国勢調査の 250 m メッシュ人口",
+    "noteUnlinked": "道につながらない {n} 人を除く"
+  },
+  "blockSelect": false,
+  "views": {
+    "blocks": false
+  },
+  "notes": [
+    "郵便局・駐在所・消防署・道の駅・温泉・商店などは入っていません（位置を載せてよい公開データがないため）",
+    "町の外（石井町・徳島市など）の施設は数えていません。町境に近い場所ほど、実際より少なく出ます",
+    "人口は国勢調査の 250 m メッシュで、老人ホームなどの入所者を含みます",
+    "医療機関は 2020 年時点のデータです。その後に開いた診療所は入っていません"
+  ],
+  "sources": [
+    {
+      "label": "施設",
+      "name": "国土数値情報（市町村役場等及び公的集会施設 2022・学校 2023・医療機関 2020・福祉施設 2023）",
+      "url": "https://nlftp.mlit.go.jp/ksj/",
+      "after": "を加工"
+    },
+    {
+      "label": "大字の境界と人口",
+      "name": "政府統計の総合窓口（e-Stat）",
+      "url": "https://www.e-stat.go.jp/",
+      "after": "令和2年国勢調査を加工"
+    },
+    {
+      "label": "周辺の市町村の境界",
+      "name": "国土数値情報（行政区域）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html",
+      "after": "2025年を加工"
+    },
+    {
+      "label": "道",
+      "name": "© OpenStreetMap contributors",
+      "url": "https://www.openstreetmap.org/copyright",
+      "after": "（ODbL）"
+    }
+  ],
+  "gridStepM": 250
+}

@@ -1469,9 +1469,17 @@ ENTRY_JS = """() => {
     auxFs: parseFloat(ac.fontSize), swFs: parseFloat(sbc.fontSize), auxBorderW: parseFloat(ac.borderTopWidth), swBorderW: parseFloat(sc.borderTopWidth),
     auxBg: ac.backgroundColor, auxRadius: ac.borderTopLeftRadius, swRadius: sc.borderTopLeftRadius, auxWeight: ac.fontWeight, auxColor: ac.color, auxBorderColor: ac.borderTopColor,
     qLineH: parseFloat(cs(q('#question-text')).lineHeight), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5)
+    inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5),
+    city: (() => { const s = q('#city-select'); if (!s) return null;
+      return { inH1: h1.contains(s), value: s.value, opts: [...s.options].map((o) => [o.value, o.textContent]), aria: s.getAttribute('aria-label'),
+               text: s.selectedOptions[0].textContent + [...h1.childNodes].filter((n) => !(n.contains && n.contains(s))).map((n) => n.textContent).join(''),
+               fs: parseFloat(cs(s).fontSize), fw: cs(s).fontWeight, h1fs: parseFloat(cs(h1).fontSize), h1fw: cs(h1).fontWeight, sel: R(s) }; })()
   };
 }"""
+
+# 自治体の一覧（site/cities.json）。自治体が2つ以上なので、見出しの自治体名はドロップダウン（notes/ui-spec.md「自治体の切り替え」）
+with open(ROOT + "site/cities.json", encoding="utf-8") as _fp:
+    CITY_OPTS = [[c["id"], c["name"]] for c in json.load(_fp)["cities"]]
 
 INK_BG = "rgb(31, 41, 51)"          # 切り替えの「選ばれた」濃い地（--ink）
 
@@ -1481,6 +1489,10 @@ def entry_layout(page, tag, label, w, view):
     e = page.evaluate(ENTRY_JS)
     wide = w >= 800
     t, sw, aux, qr, h1 = e["top"], e["sw"], e["aux"], e["q"], e["h1"]
+    c = e["city"]
+    ok(f"{tag} {label}：見出しの自治体名はドロップダウン（#city-select、選択肢 {CITY_OPTS}、江東区を選んでいる）で「江東区の公共施設　俯瞰と主観」と読め、文字は見出しのまま、見出しの行の中",
+       c is not None and c["inH1"] and c["aria"] == "自治体" and c["opts"] == CITY_OPTS and c["value"] == "koto" and c["text"] == "江東区の公共施設　俯瞰と主観"
+       and c["fs"] == c["h1fs"] and c["fw"] == c["h1fw"] and c["sel"]["t"] >= h1["t"] - 0.5 and c["sel"]["b"] <= h1["b"] + 0.5, c)
     ok(f"{tag} {label}：切り替えは2択（{e['swTexts']}。id {e['swIds']}、data-view {e['swViews']}）で、「{BTN_LABEL}」はその外（上段の直下の子。上段のボタンは {e['topBtnIds']}）",
        e["swIds"] == ["btn-overview", "btn-subjective"] and e["swTexts"] == ["俯瞰視点", "主観視点"] and e["swViews"] == ["overview", "subjective"]
        and not e["auxInSwitch"] and e["auxParentTop"] and e["topBtnIds"] == ["btn-overview", "btn-subjective", "btn-blocks"], e)
