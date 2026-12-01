@@ -320,6 +320,11 @@ kbd {
 /* 車の物差しの前提（「車を運転できる人にとっての数です」）：注記と同じ大きさで、注記のあとに少し離して添える */
 .bar-hint.has-caveat { display: inline-flex; flex-wrap: wrap; column-gap: 0.8em; }
 .bar-hint .nb-caveat { color: var(--ink-2); }
+/* 手段の切り替え（神山町：車｜徒歩。city.json に travels が2つ以上あるときだけ）。分数の前。町丁目の比較では出さない */
+.bar-mode { display: flex; align-items: center; gap: 6px 10px; }
+.bar-mode[hidden] { display: none; }
+body[data-view="blocks"] .bar-mode { display: none; }
+.modes button { min-width: 3.6em; font-weight: 700; }
 /* 町丁目の比較：地図の場所に出すもの（地図｜チャート）の切り替え。徒歩の分数の後ろ。ほかの視点では出さない */
 .bar-display { display: none; align-items: center; gap: 6px 10px; }
 body[data-view="blocks"] .bar-display { display: flex; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */
@@ -813,7 +818,7 @@ body[data-view="blocks"] .nb-age { display: none; }
   appearance: none;
   width: 100%;
   display: grid;
-  grid-template-columns: 18px 6.2em minmax(0, 1fr) 3em;
+  grid-template-columns: 18px var(--cat-name-w, 6.2em) minmax(0, 1fr) 3em;   /* 名前の欄は、長い名前の自治体だけ app.js が広げる（--cat-name-w） */
   align-items: center;
   gap: 8px;
   padding: 2px 6px;
@@ -884,6 +889,10 @@ body[data-view="subjective"] .cat.is-zero {
 .sec-filter .h-note { margin-left: 4px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; }
 
 /* ---------- 主観視点のパネル ---------- */
+
+/* もう一方の手段の数（見出しの数字の下、円との比較の文の前の1行。神山町）：16px、数字は太字 */
+.other-mode { margin: 4px 0 0; font-size: 16px; line-height: 1.4; color: var(--ink-2); }
+.other-mode strong { color: var(--ink); font-weight: 700; }
 
 /* 円との比較（見出しの数字の下の1文） */
 .sec-circle { margin-top: 6px; }
@@ -1093,6 +1102,16 @@ body[data-view="blocks"] #filter-note { margin-left: 0; }
 .fold-small .fold-body { margin: 4px 0 0; padding: 0 0 0 22px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
 .fold-small .fold-body li + li { margin-top: 3px; }
 
+/* データの注意（city.json に notes があるとき。神山町）
+   俯瞰視点：大区分の一覧の下に、見出しと箇条書きで常に出す（15px）。主観視点：パネルの最後の折りたたみ（.fold-small と同じ見た目、14px） */
+.sec-citynotes { padding: 10px 0 12px; }
+.sec-citynotes h2 { margin-bottom: 6px; }
+.citynotes-ul { margin: 0; padding: 0 0 0 1.3em; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
+.citynotes-ul li + li { margin-top: 4px; }
+.fold-citynotes { margin-bottom: 8px; }
+.fold-citynotes .citynotes-ul { font-size: 14px; line-height: 1.45; padding-left: 22px; }
+.fold-citynotes .citynotes-ul li + li { margin-top: 3px; }
+
 /* ---------- 町丁目の比較のパネル ---------- */
 
 /* 見出しのリード「歩いて10分で届く施設（町丁目ごとの中央値）」は、ほかの視点より長い。
@@ -1233,6 +1252,11 @@ body[data-view="blocks"] .lead {
   .compare-sentence { margin-top: 0; }
   .compare-chart { margin-top: 0; }
   .compare-note { line-height: 1.25; }
+  /* 俯瞰視点のデータの注意（神山町）：1280×720 でパネルが縦スクロールなしに収まるよう、文字と余白を詰める（14px 以上は保つ） */
+  .sec-citynotes { padding: 6px 0 8px; }
+  .sec-citynotes h2 { margin-bottom: 4px; }
+  .citynotes-ul { font-size: 14px; line-height: 1.4; }
+  .citynotes-ul li + li { margin-top: 2px; }
 }
 
 /* 幅 1600px 未満では、上段（タイトル・切り替え・問い・右端のボタン）の間隔だけ詰めて、俯瞰視点と町丁目の比較の問いが1行に収まる幅（1280px）を保つ */
@@ -1274,7 +1298,7 @@ body[data-view="blocks"] .lead {
   .circle-line { font-size: 17px; }
   .compare-sentence { font-size: 17px; }
   .compare-sentence strong { font-size: 21px; }
-  .cat { min-height: 40px; grid-template-columns: 18px 5.8em minmax(0, 1fr) 2.6em; gap: 6px; }
+  .cat { min-height: 40px; grid-template-columns: 18px var(--cat-name-w, 5.8em) minmax(0, 1fr) 2.6em; gap: 6px; }
   .sec-list { display: block; min-height: 0; }
   .ppanel-reach { display: block; }
   .reach-list { overflow: visible; }

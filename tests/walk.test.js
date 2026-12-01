@@ -2305,6 +2305,137 @@ test('実データ：江東区の walk.json（t なし）は、t = d・accessMPe
   assert.deepEqual(Array.from(grT.weight), Array.from(gr.weight));
 });
 
+// ------------------------------------------------------------------ cost: 'meters'（車の道のネットワークを、徒歩の物差しで数える）
+// notes/data-contract.md の「車の物差し」：createGraph に cost: 'meters' を渡すと、t があっても辺の費用は距離、直線部分も距離。
+
+test("cost: 'meters'：t があっても距離で数える（回り道ではなく直通が最短。直線部分も距離）。accessMPerSec は要らない", () => {
+  const json = deepFreeze(carNet());
+  const g = KotoWalk.createGraph(json, { cost: 'meters' });
+  assert.equal(g.costUnit, 'meters');
+  assert.equal(g.accessMPerSec, null);
+  assert.equal(g.snapMaxM, 150);
+  const r = g.reachFrom(loc1(A_, 0), 5000);
+  assertClose(r.dist[B_], 1000, 1e-9, '距離では直通の 1000 m（時間では回り道）');
+  assertClose(r.dist[C_], 707.1, 1e-4);
+  assertClose(r.dist[D_], 2000, 1e-9);
+  // 直線部分も距離：A の 100 m 西の地点 → offsetCost は offsetM と同じ
+  const o = mToLonLat(-100, 0);
+  const l = g.locate(o.lon, o.lat);
+  assert.deepEqual(Array.from(l.offsetCost), Array.from(l.offsetM));
+  assertClose(g.reachFrom(l, 5000).dist[B_], 1100, 0.05);
+  // 施設の直線部分も距離
+  const facs = [mToLonLat(1050, 0)];
+  const snap = KotoWalk.snapFacilities(g, facs);
+  assert.deepEqual(Array.from(snap.offsetCost), Array.from(snap.offsetM));
+  assertClose(KotoWalk.facilityMetersFromDist(snap, g.reachFrom(l, 5000).dist, 5000)[0], 1150, 0.1);
+  // accessMPerSec を渡しても使わない
+  const g2 = KotoWalk.createGraph(json, { cost: 'meters', accessMPerSec: 5 });
+  assert.equal(g2.accessMPerSec, null);
+  assertClose(g2.reachFrom(l, 5000).dist[B_], 1100, 0.05);
+  // 渡さないときは、これまでどおり t があれば秒
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5 }).costUnit, 'seconds');
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5, cost: undefined }).costUnit, 'seconds');
+  assert.equal(KotoWalk.createGraph(json, { accessMPerSec: 5, cost: null }).costUnit, 'seconds');
+});
+
+test("cost: 'meters'：t を取り除いたデータと1ビットも違わない（locate・reachFrom・reachedSegments・snapFacilities・gridReach）。snapMaxM・refLat も効く", () => {
+  const { nodes, edges } = randomGeometric(300, 2000, 3, 23);
+  const plain = makeWalkJson(nodes, edges);
+  const r0 = rng(9);
+  const withT = Object.assign({}, plain, { t: plain.e.filter((_, i) => i % 3 === 2).map(() => 1 + Math.floor(r0() * 500)) });
+  deepFreeze(withT);
+  for (const opts of [{}, { snapMaxM: 300 }, { refLat: 33.98, snapMaxM: 300 }]) {
+    const gm = KotoWalk.createGraph(withT, Object.assign({ cost: 'meters' }, opts));
+    const gp = KotoWalk.createGraph(plain, opts);
+    assert.equal(gm.costUnit, 'meters');
+    assert.equal(gm.snapMaxM, gp.snapMaxM);
+    assert.equal(gm.refLat, gp.refLat);
+    const r = rng(4);
+    const facs = [];
+    for (let i = 0; i < 40; i++) facs.push(mToLonLat(r() * 2000, r() * 2000));
+    const sm = KotoWalk.snapFacilities(gm, facs);
+    const sp = KotoWalk.snapFacilities(gp, facs);
+    assert.deepEqual(sm, sp);
+    for (let k = 0; k < 15; k++) {
+      const p = mToLonLat(r() * 2200 - 100, r() * 2200 - 100);
+      const lm = gm.locate(p.lon, p.lat);
+      const lp = gp.locate(p.lon, p.lat);
+      assert.deepEqual(lm, lp);
+      const dm = Float32Array.from(gm.reachFrom(lm, 700).dist);
+      const segm = gm.reachedSegments(dm, 700);
+      const dp = Float32Array.from(gp.reachFrom(lp, 700).dist);
+      assert.deepEqual(dm, dp);
+      assert.deepEqual(segm, gp.reachedSegments(dp, 700));
+      assert.deepEqual(KotoWalk.facilityMetersFromDist(sm, dm, 700), KotoWalk.facilityMetersFromDist(sp, dp, 700));
+    }
+    const blocks = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { pop: 100, cx: LON0, cy: LAT0 },
+        geometry: { type: 'Polygon', coordinates: [[[LON0, LAT0], [LON0 + 0.02, LAT0], [LON0 + 0.02, LAT0 + 0.02], [LON0, LAT0 + 0.02], [LON0, LAT0]]] } }]
+    };
+    const grid = KotoWalk.buildGrid(blocks, 200, opts.refLat ? { refLat: opts.refLat } : undefined);
+    assert.deepEqual(KotoWalk.gridReach(gm, sm, grid, 600), KotoWalk.gridReach(gp, sp, grid, 600));
+  }
+});
+
+test("cost: 'meters'：t は読まない（長さや値が不正でも例外にしない）。入力を書き換えない。'meters' 以外の値は RangeError", () => {
+  const json = carNet();
+  const bad = Object.assign({}, json, { t: [1800, 400] });
+  assert.equal(KotoWalk.createGraph(bad, { cost: 'meters' }).costUnit, 'meters');
+  assert.equal(KotoWalk.createGraph(Object.assign({}, json, { t: [NaN, -1, 0, 1] }), { cost: 'meters' }).costUnit, 'meters');
+  assert.throws(() => KotoWalk.createGraph(bad, { accessMPerSec: 5 }), RangeError, '渡さないときの t の検査は、これまでどおり');
+  const snap = JSON.stringify(json);
+  KotoWalk.createGraph(json, { cost: 'meters' });
+  assert.equal(JSON.stringify(json), snap);
+  for (const v of ['seconds', 'm', 'METERS', '', 0, 1, true, {}]) {
+    assert.throws(() => KotoWalk.createGraph(json, { cost: v, accessMPerSec: 5 }), RangeError, String(v));
+  }
+  // t のないデータ（江東区の walk.json の形）では、渡しても渡さなくても同じ
+  const jm = carNet();
+  delete jm.t;
+  const a = KotoWalk.createGraph(jm, { cost: 'meters' });
+  const b = KotoWalk.createGraph(jm);
+  assert.deepEqual(Array.from(a.reachFrom(loc1(A_, 0), 5000).dist), Array.from(b.reachFrom(loc1(A_, 0), 5000).dist));
+});
+
+test("実データ：神山町の net.json を cost: 'meters' で（徒歩、80 m/分）。t を取り除いたものと gridReach が1ビットも違わず、用意した地点から届く施設数が記録の値と一致", () => {
+  const dir = path.join(__dirname, '..', 'site', 'data', 'kamiyama');
+  const net = JSON.parse(fs.readFileSync(path.join(dir, 'net.json'), 'utf8'));
+  const city = JSON.parse(fs.readFileSync(path.join(dir, 'city.json'), 'utf8'));
+  const fac = JSON.parse(fs.readFileSync(path.join(dir, 'facilities.json'), 'utf8'));
+  const mesh = JSON.parse(fs.readFileSync(path.join(dir, 'mesh.json'), 'utf8'));
+  const blocks = JSON.parse(fs.readFileSync(path.join(dir, 'blocks.geojson'), 'utf8'));
+  const tr = city.travels.find((t) => t.mode === 'walk');
+  const opts = { refLat: city.lat0, snapMaxM: tr.snapMaxM };
+  const g = KotoWalk.createGraph(net, Object.assign({ cost: 'meters' }, opts));
+  assert.equal(g.costUnit, 'meters');
+  const plain = Object.assign({}, net);
+  delete plain.t;
+  const gp = KotoWalk.createGraph(plain, opts);
+  const snap = KotoWalk.snapFacilities(g, fac);
+  assert.deepEqual(snap, KotoWalk.snapFacilities(gp, fac));
+  const grid = KotoWalk.gridFromMesh(mesh, blocks);
+  const maxC = Math.max(...tr.minutes) * tr.mPerMin;
+  const gr = KotoWalk.gridReach(g, snap, grid, maxC);
+  const grp = KotoWalk.gridReach(gp, KotoWalk.snapFacilities(gp, fac), grid, maxC);
+  assert.deepEqual(Array.from(gr.start), Array.from(grp.start));
+  assert.deepEqual(Array.from(gr.fac), Array.from(grp.fac));
+  assert.deepEqual(Array.from(gr.m), Array.from(grp.m));
+  assert.deepEqual(Array.from(gr.weight), Array.from(grp.weight));
+  // 道に結びつかないメッシュの人口は車と同じ 4 人（notes/kamiyama-data-report.md）
+  let lost = 0;
+  for (let i = 0; i < gr.ok.length; i++) if (!gr.ok[i]) lost += grid.weight[i];
+  assert.equal(lost, 4);
+  // 用意した地点から歩いて 5・10・15 分で届く施設数（notes/kamiyama-data-report.md の表。scripts/kamiyama/check_reach.py の値）
+  const want = { '神領（役場）': [8, 10, 16], '阿野（広野）': [2, 5, 5], '阿野（阿川）': [2, 3, 4], '鬼籠野': [0, 0, 0], '下分': [0, 0, 2], '上分': [2, 2, 3] };
+  for (const p of city.presets) {
+    const loc = g.locate(p.lon, p.lat);
+    const fm = KotoWalk.facilityMetersFromDist(snap, g.reachFrom(loc, maxC).dist, maxC);
+    const got = tr.minutes.map((m) => Array.from(fm).filter((v) => v <= m * tr.mPerMin).length);
+    assert.deepEqual(got, want[p.name], p.name);
+  }
+});
+
 /** 2つの正方形の区域：0 は経度 0〜0.01 度、1 は 0.01〜0.02 度（緯度はどちらも 0〜0.01 度）。原点は (LON0, LAT0)。 */
 function twoSquares() {
   const sq = (x0, x1) => [[[LON0 + x0, LAT0], [LON0 + x1, LAT0], [LON0 + x1, LAT0 + 0.01], [LON0 + x0, LAT0 + 0.01], [LON0 + x0, LAT0]]];

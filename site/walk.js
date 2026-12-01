@@ -64,6 +64,8 @@
    *   費用が距離のときは使わない（渡しても無視する）。
    * walkJson.t（辺ごとの所要時間。0.1 秒単位、e の辺と同じ順）があれば、辺の費用は t × 0.1 秒（graph.costUnit = 'seconds'）。
    * なければ辺の長さ d × 0.1 m（graph.costUnit = 'meters'。これまでと同じ）。
+   * options.cost：'meters' を渡すと、t があっても辺の費用を距離にし、直線部分も距離で数える（accessMPerSec は要らない。渡しても使わない）。
+   *   省くと（undefined・null）、上のとおり t の有無で決める。それ以外の値は RangeError。
    */
   function createGraph(walkJson, options) {
     if (!walkJson || !walkJson.xy || !walkJson.e) {
@@ -87,8 +89,13 @@
     var n = xyIn.length / 2;
     var m = eIn.length / 3;
 
-    // 費用の単位：t があれば所要時間（秒）、なければ距離（m）
-    var tIn = walkJson.t;
+    // 費用の単位：t があれば所要時間（秒）、なければ距離（m）。
+    // options.cost が 'meters' のときは、t があっても距離（同じ道のネットワークを歩く物差しで数えるとき。t は読まない）
+    var costOpt = options ? options.cost : undefined;
+    if (costOpt !== undefined && costOpt !== null && costOpt !== 'meters') {
+      throw new RangeError("createGraph: cost は 'meters' にしてください（省くと、t の有無で決める）（" + costOpt + '）');
+    }
+    var tIn = costOpt === 'meters' ? undefined : walkJson.t;
     var useTime = tIn !== undefined && tIn !== null;
     if (useTime && !(tIn.length >= 0)) throw new TypeError('createGraph: t は配列にしてください');
     if (useTime && tIn.length !== m) {

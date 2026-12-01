@@ -34,6 +34,11 @@
       </div>
       <div class="bar-row">
         <span class="bar-hint bar-click">地図をクリックしても選べます</span>
+        <!-- 手段の切り替え（city.json に travels が2つ以上あるときだけ。app.js がボタンを作って出す）。分数の前 -->
+        <span class="bar-mode" id="subj-mode" hidden>
+          <span class="bar-label">手段</span>
+          <div id="subj-mode-btns" class="minutes modes" role="group" aria-label="手段"></div>
+        </span>
         <span class="bar-label" id="subj-travel-label"></span>
         <div id="subj-minute-btns" class="minutes" role="group" aria-label="分数"></div>
         <span class="bar-hint" id="subj-travel-note"></span>   <!-- 移動の手段の名前と注記（「徒歩」「80 m を1分として計算」など）は、app.js が city.json の travel から入れる -->
@@ -82,6 +87,8 @@
       <p class="headline" id="headline-figure" aria-live="polite"><span class="num" id="headline-num">0</span><span class="unit">施設</span></p>
       <p class="sub" id="headline-sub"></p>
       <p class="subj-message" id="headline-msg" hidden></p>
+      <!-- 主観視点：もう一方の手段の数（「歩いて10分なら 2 施設」。手段が2つ以上のときだけ） -->
+      <p class="other-mode" id="headline-other" hidden></p>
       <!-- 主観視点：円との比較（文だけ。地図の記号の凡例は地図の左下 #subj-legend） -->
       <div id="sec-circle" class="sec-circle" aria-label="直線距離の円との比較" hidden></div>
     </section>
@@ -117,6 +124,9 @@
       <ul id="filter-list" class="filter-list"></ul>
     </section>
 
+    <!-- 俯瞰視点：データの注意（city.json に notes があるときだけ。大区分の一覧の下に常に出す。中身は app.js が作る） -->
+    <section id="city-notes-list" class="sec sec-citynotes" aria-label="このデータの注意" hidden></section>
+
     <!-- 俯瞰視点：地点の案内 -->
     <section id="sec-note" class="sec sec-note">
       <p id="overview-note" class="note"></p>
@@ -148,6 +158,9 @@
       <p id="blocks-msg" class="subj-message" role="status" hidden></p>
       <ul id="blocks-ul" class="blocks-ul" aria-label="町丁目の一覧（中央値の順）"></ul>
     </section>
+
+    <!-- 主観視点：データの注意（city.json に notes があるときだけ。パネルの最後の折りたたみ、既定は閉じている。中身は app.js が作る） -->
+    <details id="city-notes" class="fold fold-small fold-citynotes" hidden></details>
 
   </aside>
 </main>

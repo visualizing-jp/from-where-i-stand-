@@ -24,7 +24,7 @@
 
 ## site/data/koto/city.json
 
-自治体ごとの設定です。画面の文言、距離の換算に使う緯度、移動の手段と分数、用意する地点、出典の行など、「江東区」に固有で、コードに書いていた値をここに置きます。`app.js` が起動時に `cities.json` → 選んだ自治体の `city.json` → その自治体のデータ（`facilities.json` `blocks.geojson` `ward.geojson` `neighbors.geojson`、道のネットワーク（`travel.mode` が `walk` なら `walk.json`、`car` なら `net.json`）、`population.method` が `mesh` なら `mesh.json`。ファイル名は自治体によらず同じ）の順に読み、このファイルから文言・緯度・物差し・地点・出典・見出しを作ります。`<title>`（「公共施設　俯瞰と主観」）は、どの自治体でも `index.html` のままです。神山町の `city.json` は `scripts/kamiyama/build_city.py` が作ります（直すときはスクリプトを直して実行し直す）。
+自治体ごとの設定です。画面の文言、距離の換算に使う緯度、移動の手段と分数、用意する地点、出典の行など、「江東区」に固有で、コードに書いていた値をここに置きます。`app.js` が起動時に `cities.json` → 選んだ自治体の `city.json` → その自治体のデータ（`facilities.json` `blocks.geojson` `ward.geojson` `neighbors.geojson`、道のネットワーク（`travel.mode` が `walk` なら `walk.json`、`car` なら `net.json`。`travels` があるときは、そのどれかが `car` なら `net.json`）、`population.method` が `mesh` なら `mesh.json`。ファイル名は自治体によらず同じ）の順に読み、このファイルから文言・緯度・物差し・地点・出典・見出しを作ります。`<title>`（「公共施設　俯瞰と主観」）は、どの自治体でも `index.html` のままです。神山町の `city.json` は `scripts/kamiyama/build_city.py` が作ります（直すときはスクリプトを直して実行し直す）。
 
 上段の見出し（`<h1>`）は、`cities.json` に自治体が2つ以上あり、`title` が `name` で始まるとき、`name` の部分を自治体のドロップダウン（`<select id="city-select" aria-label="自治体">`、選択肢は `cities.json` の順）にして「［江東区 ▾］の公共施設　俯瞰と主観」の形にします。選ぶと URL を `?city=<id>` にして読み込み直します。自治体が1つのときは `title` を文字のまま出します。
 
@@ -84,6 +84,14 @@
 - `blockSelect`：操作の帯に、区域（町丁目）のドロップダウンを出すか。`false` のときは出さない（神山町。大字が5つで面積が広く、代表点が山の中になるため）。省くと出す
 - `sources`：出典の行（地図の下）。1つが1行で、「`label`：（`name` を `url` へのリンクにしたもの）`after`」を作る（`after` は、リンクのあとに続く文字。ライセンスなどを書く）
 - `gridStepM`：「区内全体との比較」と「町丁目の比較」に使う格子点の間隔（m。江東区は 100）
+- `travels`：選べる移動の手段（省略できる。神山町は車と徒歩の2つ）。1項目は `travel` と同じ形で、`mode` が手段の名前（`car` か `walk`。同じ `mode` を2つ置かない）。省くと `travel` の1つだけ（江東区）
+  - 並びの順に、操作の帯の手段の切り替えのボタン（`label` の文字、`id="mode-<mode>"`）を置き、先頭が起動時の手段（`state.mode`）。2つ以上あるときだけ切り替えを出す（`notes/ui-spec.md`「手段の切り替え」）
+  - 手段を変えると、見出し・分数のボタン・注記（`note`、`caveat`）・凡例・道の言い方（`roads`）・一覧の補足（`listOrder`）・計算（費用と上限、円の半径）が、その項目の値に変わる。`minutes`・`defaultMinutes` は手段ごと（手段を変えたとき、同じ分数があれば保ち、なければその手段の `defaultMinutes`）
+  - `travels` があるときは `travel` を読まない（神山町では、`travel` は `travels` の先頭と同じ中身にしてある。`scripts/kamiyama/check_reach.py` などが `travel` を読むため）
+  - 道のネットワークは、`car` の手段が1つでもあれば `net.json`、徒歩だけなら `walk.json`。`net.json` を徒歩で数えるときは、`createGraph` に `cost: 'meters'` を渡して、辺の所要時間 `t` を使わず距離で数える（上限は 分数 × `mPerMin`、直線部分も距離、結びつけの上限はその項目の `snapMaxM`）。円の半径は 分数 × `mPerMin`
+  - 手段ごとのグラフ（`createGraph`・`snapFacilities`）と、全体との比較の計算（`gridReach`、上限はその手段の `minutes` の最大 × 1分あたりの費用）は、その手段を最初に使ったときに作って持っておく（もう一方の手段の数を数えるときも「使ったとき」に入る）
+  - 地名を町名から町丁目名に切り替える倍率は、先頭の手段の最大の分数の円で決める（手段を変えても変えない）
+- `notes`：データの注意の文（文字列の配列。省略できる。神山町は4つ）。俯瞰視点は大区分の一覧の下に見出し「このデータの注意」と箇条書きで常に出し、主観視点はパネルの最後の折りたたみ（`<details id="city-notes">`、見出し行「このデータの注意（N）」、既定は閉じている）に出す。省くか空のときは、どちらも出さない（江東区）。町丁目の比較では出さない
 
 `travel.mode` が `car` のときの計算と、`population.method` が `mesh` のときの扱いは、下の「車の物差し」にあります。画面の側の換算：届くかどうかの上限 = 分数 × 60 秒、円の半径 = 分数 × `circleKmh` ÷ 60 × 1000 m（円との比較の文は 1,000 m 以上を km で小数第1位まで。末尾の .0 は書かない（「10 km」）。未満は m。徒歩はこれまでどおり m）、一覧の分 = 所要時間（秒）÷ 60 の切り上げ（1分未満は1分。徒歩と同じ丸め方）。
 
@@ -316,6 +324,17 @@ KotoWalk.gridReach(graph, snap, grid, maxCost)          // m は費用の単位�
 KotoWalk.countReach(gridReach, facMask, limitCost)
 ```
 - 費用が距離のとき（`t` のない walk.json）は、これまでの結果と1ビットも変わらないこと。
+
+#### 同じ道を徒歩で数える：`cost: 'meters'`（2026-12-01 に足したもの）
+```
+KotoWalk.createGraph(netJson, {refLat, cost: 'meters', snapMaxM})
+    // cost: 'meters'：netJson に t があっても、辺の費用を距離（m = d × 0.1）にし、地点・施設から道までの直線部分も距離で数える
+    //   （graph.costUnit = 'meters'、graph.accessMPerSec = null。accessMPerSec は要らず、渡しても使わない）。
+    //   t は読まない（長さや値の検査もしない）。結果は、netJson から t を取り除いて cost を渡さずに作ったグラフと1ビットも同じ
+    // cost を省く（undefined・null）と、これまでどおり t の有無で決める。'meters' 以外の値（'seconds' を含む）は RangeError
+```
+- 神山町の徒歩（`travels` の `walk`、80 m/分）は、車の道のネットワーク `net.json` を `cost: 'meters'` で使い、上限は 分数 × `mPerMin`（m）、結びつけの上限は `snapMaxM`（300 m）です。`refLat` は車と同じ `lat0`。
+- 画面は、車と徒歩のグラフを別々に作って持ちます（`reachFrom` の結果の配列はグラフごとに使い回されるので、手段ごとに別のグラフにする）。
 
 ### 人口の置き方がメッシュのとき（city.json の population.method が mesh）
 - `site/data/<id>/mesh.json`：`{"meta": {...}, "size_m": 250, "cells": [[メッシュコード, 中心の経度, 中心の緯度, 人口], ...]}`。人が住むメッシュ（人口 1 以上）で、中心が自治体の中にあるものだけです。
