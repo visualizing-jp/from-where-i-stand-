@@ -1,0 +1,24 @@
+file	url	fetched_at_utc	bytes	sha256
+estat_T001142_5034.zip	https://www.e-stat.go.jp/gis/statmap-search/data?statsId=T001142&code=5034&downloadType=2	2026-12-01T01:43:00Z	135629	846805c67eab76d5e44bd4a176ab586e92bd558fdee1ac2509c2055179c8ea40
+estat_T001142_5134.zip	https://www.e-stat.go.jp/gis/statmap-search/data?statsId=T001142&code=5134&downloadType=2	2026-12-01T01:43:01Z	614690	1a3785500a9e551fdca852098f2b81193407f4e1a7bde1d2947b1a502ca14a8a
+estat_T001142_definition.pdf	https://www.e-stat.go.jp/help/data-definition-information/downloaddata/T001142.pdf	2026-12-01T01:43:01Z	151038	fc076fe2519e60793cd239185720a3acbaa5858aa05c6cbe1d7fd57255b1ddfe
+estat_boundary_r2ka36342_jgd2011.zip	https://www.e-stat.go.jp/gis/statmap-search/data?dlserveyId=A002005212020&code=36342&coordSys=1&format=shape&downloadType=5&datum=2011	2026-12-01T01:42:59Z	36446	66aa5447f89f9d548bacfe68d4000cb990eda5e03c3463fe5ffcb6023115ad75
+ksj_N03-20250101_36_GML.zip	https://nlftp.mlit.go.jp/ksj/gml/data/N03/N03-2025/N03-20250101_36_GML.zip	2026-12-01T01:43:03Z	6242818	58bcdb1caa552a8b2a46aee92ea4157ec93450b9fa1b14e269836eb7494b86e2
+ksj_P04-20_36_GML.zip	https://nlftp.mlit.go.jp/ksj/gml/data/P04/P04-20/P04-20_36_GML.zip	2026-12-01T01:43:06Z	193774	e49eec951171627777dec0f573fbcdcebef9eca5272a384ea8f55c806d4192b9
+ksj_P05-22_36_GML.zip	https://nlftp.mlit.go.jp/ksj/gml/data/P05/P05-22/P05-22_36_GML.zip	2026-12-01T01:43:04Z	135742	da5144db6861a500a74058f42ab1bca16319ccc83bbcc9d29c61a07e96f68a87
+ksj_P14-23_36_GML.zip	https://nlftp.mlit.go.jp/ksj/gml/data/P14/P14-23/P14-23_36_GML.zip	2026-12-01T01:43:07Z	640009	ec8d445200611a831571699d32df792b6dbefc40c20717e20ee34e920c854683
+ksj_P29-23_36_GML.zip	https://nlftp.mlit.go.jp/ksj/gml/data/P29/P29-23/P29-23_36_GML.zip	2026-12-01T01:43:05Z	91001	b885b6b7435b17aec5a5ca27c1461e958198bd590c716b4f90d930e6215461dd
+ksj_codelist/MedClassCd.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/MedClassCd.html	2026-12-01T01:43:09Z	925	2705e42c11fd901dae136c53734b5633bc7f7713880ad29be49bf07320810b27
+ksj_codelist/PubOfficeCd.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/PubOfficeCd.html	2026-12-01T01:43:08Z	1541	ffdb39df06c7201a166cd6549845fcccf580b9edf62cab742ccc0235a3a0f9b6
+ksj_codelist/R3_Terms_of_Use_WelfareInstitution.xlsx	https://nlftp.mlit.go.jp/ksj/gml/codelist/R3_Terms_of_Use_WelfareInstitution.xlsx	2026-12-01T01:43:13Z	20742	0bd1f552e76433b1eab9fe66d25be56b352f3f6d78b7786b26aeeab4905468d1
+ksj_codelist/R5_Terms_of_Use_WelfareInstitution.xlsx	https://nlftp.mlit.go.jp/ksj/gml/codelist/R5_Terms_of_Use_WelfareInstitution.xlsx	2026-12-01T01:43:13Z	17354	f1436a9949ca88b9399f49b6a88621eefb3f4e17d17cb5e95719bdeb4e16b04f
+ksj_codelist/SchoolClassCd-v2_0.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/SchoolClassCd-v2_0.html	2026-12-01T01:43:09Z	1536	8e590745144441b918bceac0547484fbcdaa963c43ed91923a9f0b72cf7f26a1
+ksj_codelist/welfareInstitution_welfareFacilityMajorClassificationCode.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/welfareInstitution_welfareFacilityMajorClassificationCode.html	2026-12-01T01:43:10Z	9374	8210828481938e0738460984424ed647e01b9bd71073095ec9686eb0924b545c
+ksj_codelist/welfareInstitution_welfareFacilityMiddleClassificationCode.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/welfareInstitution_welfareFacilityMiddleClassificationCode.html	2026-12-01T01:43:11Z	56622	c78351e888098cd800ed66f7394449fa11035d4b47b3864f53702067284a32ec
+ksj_codelist/welfareInstitution_welfareFacilityMinorClassificationCode.html	https://nlftp.mlit.go.jp/ksj/gml/codelist/welfareInstitution_welfareFacilityMinorClassificationCode.html	2026-12-01T01:43:12Z	105178	55436b61115bbeb07e87a76bf00fb03255baa6dce9911bad20501cdc3578d701
+ksj_pages/KsjTmplt-P04-2020.html	https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P04-2020.html	2026-12-01T01:43:18Z	187896	7cf026a240386f57462debe28b79d01f410ee27ca25d57387377629b1adb070d
+ksj_pages/KsjTmplt-P05-2022.html	https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P05-2022.html	2026-12-01T01:43:15Z	148663	8e8d36df5fda54a7c5c03f37b3fd897d2ebaa685165f699a781ebb55e425b5ac
+ksj_pages/KsjTmplt-P14-2023.html	https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P14-2023.html	2026-12-01T01:43:19Z	253525	557ed1874fc11c84e690ae1785fe3c1ff749ec0062db86dd1552d1bcf9c90acc
+ksj_pages/KsjTmplt-P29-2023.html	https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P29-2023.html	2026-12-01T01:43:16Z	206371	f288dc924a0eb065d9eab790ac4c6fc957c1b47f7b618001391f1c7f8f6a7097
+ksj_pages/agreement.html	https://nlftp.mlit.go.jp/ksj/other/agreement.html	2026-12-01T01:43:14Z	27978	dd62847c52a2f63c11495514849e7fd18e6df41663c76c4b93b6ccaa02365c93
+osm_highways.json	https://maps.mail.ru/osm/tools/overpass/api/interpreter (POST data=scripts/kamiyama/osm_query.overpassql)	2026-12-01T01:43:36Z	17570892	086aee20c2035dfbc0403f9251e2533447c80bd1d9c7f4b01360b13c189acc2e

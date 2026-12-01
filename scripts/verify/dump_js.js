@@ -7,6 +7,9 @@
  *           大区分「子育て」だけの施設マスクで countReach、shareBelow に年代別の重みを渡す
  * 町丁目ごと（12）: KotoWalk.blockStats(grid, gridReach.ok, countReach(…), 町丁目の数) を、全大区分・5/10/15分と
  *           大区分「子育て」だけ・10分の4通りで書き出す（NaN は JSON では null になる）
+ * 車の物差し（13）: 江東区の walk.json に、辺の番号を 3 で割った余り 0・1・2 で時速 40・30・20 km の所要時間 t を付けた
+ *           合成のネットワーク（t = max(1, 四捨五入(d × 3.6 ÷ 時速))、整数で計算）を createGraph(net, {refLat, accessMPerSec: 20 km/h, snapMaxM: 300})
+ *           に渡し、locate（offsetCost）/ reachFrom / facilityCostFromDist / snapFacilities / gridReach / countReach を秒の単位で呼ぶ（上限 3・5 分）
  * 使い方: node scripts/verify/dump_js.js [出力パス]
  */
 'use strict';
@@ -207,6 +210,76 @@ for (const cd of bsConds) {
     n: Array.from(bs.n), min: Array.from(bs.min, finiteOrNull), median: Array.from(bs.median, finiteOrNull), max: Array.from(bs.max, finiteOrNull) };
 }
 
+// ---- 13: 車の物差し（合成のネットワーク） ----
+const CAR_KMH_BY_MOD3 = [40, 30, 20];
+const CAR_ACCESS_KMH = 20;
+const CAR_ACCESS_M_PER_SEC = CAR_ACCESS_KMH * 1000 / 3600;
+const CAR_SNAP_MAX_M = 300;
+const CAR_MINUTES = [3, 5];
+const CAR_MAX_S = 300;
+const CAR_EXT_S = CAR_MAX_S + 2.0;
+const carT = [];
+for (let i = 0; i < walk.e.length / 3; i++) {
+  const d = walk.e[3 * i + 2];
+  const v = CAR_KMH_BY_MOD3[i % 3];
+  const num = d * 36, den = v * 10;                   // d × 3.6 ÷ v を、整数で四捨五入
+  const x = 2 * num + den;
+  carT.push(Math.max(1, (x - (x % (2 * den))) / (2 * den)));
+}
+const net = Object.assign({}, walk, { t: carT });
+const gCar = KW.createGraph(net, { refLat: REF_LAT, accessMPerSec: CAR_ACCESS_M_PER_SEC, snapMaxM: CAR_SNAP_MAX_M });
+if (gCar.costUnit !== 'seconds') throw new Error('costUnit が seconds ではない: ' + gCar.costUnit);
+const snapCar = KW.snapFacilities(gCar, facs);
+const carFac = { ids: facs.map((f) => f.id), nodes: [], offsetCost: [] };
+for (let i = 0; i < facs.length; i++) {
+  const nodes = [], offs = [];
+  for (let k = snapCar.start[i]; k < snapCar.start[i + 1]; k++) { nodes.push(snapCar.node[k]); offs.push(snapCar.offsetCost[k]); }
+  carFac.nodes.push(nodes);
+  carFac.offsetCost.push(offs);
+}
+const carOrigins = [];
+for (const pt of pts) {
+  const loc = gCar.locate(pt.lon, pt.lat);
+  const o = { name: pt.name, nodes: Array.from(loc.nodes), offsetM: Array.from(loc.offsetM), offsetCost: Array.from(loc.offsetCost),
+    d0: finiteOrNull(loc.nearestM), time_ext: {}, reach: {}, time: {} };
+  if (loc.nodes.length > 0) {
+    const r = gCar.reachFrom(loc, CAR_EXT_S);
+    const tm = KW.facilityCostFromDist(snapCar, r.dist, CAR_EXT_S);
+    for (let i = 0; i < facs.length; i++) if (Number.isFinite(tm[i])) o.time_ext[facs[i].id] = tm[i];
+  }
+  for (const min of CAR_MINUTES) {
+    const lim = min * 60;
+    const ids = [], tt = {};
+    if (loc.nodes.length > 0) {
+      const r = gCar.reachFrom(loc, lim);
+      const tm = KW.facilityCostFromDist(snapCar, r.dist, lim);
+      for (let i = 0; i < facs.length; i++) if (Number.isFinite(tm[i])) { ids.push(facs[i].id); tt[facs[i].id] = tm[i]; }
+    }
+    o.reach[String(min)] = ids.sort((a, b) => a - b);
+    o.time[String(min)] = tt;
+  }
+  carOrigins.push(o);
+}
+const grCar = KW.gridReach(gCar, snapCar, grid, CAR_MAX_S);
+const grCarExt = KW.gridReach(gCar, snapCar, grid, CAR_EXT_S);
+if (grCar.maxCost !== CAR_MAX_S || grCar.maxM !== CAR_MAX_S) throw new Error('gridReach の maxCost・maxM が上限と違う');
+const carCounts = {};
+for (const min of CAR_MINUTES) carCounts[String(min)] = Array.from(KW.countReach(grCar, mask, min * 60));
+const carGridFac = [];
+for (let i = 0; i < n; i++) {
+  const lst = [];
+  for (let k = grCarExt.start[i]; k < grCarExt.start[i + 1]; k++) lst.push([facs[grCarExt.fac[k]].id, Math.round(grCarExt.m[k] * 1e4) / 1e4]);
+  carGridFac.push(lst);
+}
+const carTBy = [0, 1, 2].map((k) => { let s = 0; for (let i = k; i < carT.length; i += 3) s += carT[i]; return s; });
+const car = {
+  rule: { kmh_by_mod3: CAR_KMH_BY_MOD3, access_kmh: CAR_ACCESS_KMH, access_m_per_sec: gCar.accessMPerSec, snap_max_m: gCar.snapMaxM,
+    minutes: CAR_MINUTES, max_s: CAR_MAX_S, ext_s: CAR_EXT_S },
+  t_count: carT.length, t_sum: carT.reduce((a, b) => a + b, 0), t_sum_by_mod3: carTBy, t_ones: carT.filter((x) => x === 1).length,
+  fac: carFac, origins: carOrigins,
+  grid: { n, ok: Array.from(grCar.ok), counts: carCounts, fac: carGridFac },
+};
+
 const out = {
   impl: 'js',
   constants: { M_PER_DEG_LON: KW.mPerDegLon(REF_LAT), M_PER_DEG_LAT: KW.M_PER_DEG_LAT, SPEED },
@@ -223,11 +296,14 @@ const out = {
     pop_weights: Array.from(popW), pop_weight_sum: sumOf(popW), synthetic, share: shareAge,
     childcare: { n_facilities: ccIds.size, counts: ccCounts, share: shareCc } },
   block_stats: blockStatsOut,
+  car,
 };
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify(out));
 console.log('nodes', graph.nodeCount, 'facilities', facs.length, 'grid points', n, 'ok=1', Array.from(gr.ok).reduce((a, b) => a + b, 0), 'weight sum', wsum);
 console.log('age weight sums', JSON.stringify(ageWSum), 'block sums', JSON.stringify(ageBlockSum), 'pop-weights sum', sumOf(popW), 'childcare facilities', ccIds.size);
+console.log('13 car: t edges', car.t_count, 't sum', car.t_sum, 't=1 edges', car.t_ones, 'grid ok=1', car.grid.ok.reduce((a, b) => a + b, 0));
+for (const o of carOrigins) console.log('  ', o.name, 'cands', o.nodes.length, 'reach', CAR_MINUTES.map((m) => o.reach[String(m)].length));
 for (const o of origins) {
   console.log(o.name, 'cands', o.nodes.length, 'd0', o.d0 === null ? null : o.d0.toFixed(2),
     'walk', MINUTES.map((m) => o.walk[String(m)].length), 'circle', MINUTES.map((m) => o.circle[String(m)].length));

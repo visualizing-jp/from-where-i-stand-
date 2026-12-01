@@ -14,6 +14,13 @@
   9, 10 の割合は差 0.1 ポイント以内、届く施設数は完全一致。
   12 は 155町丁目 × 4条件（全大区分の5・10・15分、大区分「子育て」だけの10分）で n・min・median・max が完全に一致すること
   （NaN は JSON では null。null どうしは一致とみなす。中央値は 0.5 刻みの値なので、差の許容はない）。
+  13 は車の物差し（江東区の walk.json に規則で所要時間を付けた合成のネットワーク。直線部分 時速 20 km、snapMaxM 300 m、上限 3・5 分）。
+    13設定：規則で作った t（本数・合計・余りごとの合計・1 の本数）と、直線部分の速さ・snapMaxM が完全一致。施設の候補ノードの集合が一致し、
+            直線部分の費用（秒）の差が 0.01 秒以内。
+    13：10 地点ごとに、候補ノードの集合と直線部分の費用（0.01 秒以内）、3・5 分で届く施設の集合（届く施設数）が一致し、
+        届く施設ごとの所要時間の差が 0.01 秒以内。上限 + 2 秒までの全施設の所要時間も施設ごとに突き合わせる。
+        所要時間が上限とほぼ等しい（0.05 秒以内）ために集合がずれたものは「境界差」。
+    13格子：格子点ごとの ok（300 m で結びつくか）と、3・5 分の届く施設数が完全一致（境界差の扱いは同じ）。5 分以内の施設ごとの所要時間の差が 0.01 秒以内。
 """
 import copy
 import json
@@ -49,7 +56,12 @@ ITEMS = {
     '10補足': '10補足 子育てだけの格子点ごとの届く施設数',
     '11': '11 weightsFor(pop) と gridReach.weight',
     '12': '12 町丁目ごとの届く施設数の n・最小・中央値・最大（blockStats）',
+    '13設定': '13設定 車：規則の t・速さ・snapMaxM と施設の候補（秒）',
+    '13': '13 車：地点ごとの届く施設（3・5分）と施設ごとの所要時間',
+    '13格子': '13格子 車：格子点ごとの ok と届く施設数（3・5分）',
 }
+TIME_TOL = 0.01      # 秒
+NEAR_S = 0.05        # 上限とほぼ等しい（浮動小数点の差とみなす）範囲 秒
 
 
 def new(res, name):
@@ -320,7 +332,169 @@ def compare(py, js):
     # ---- 12: 町丁目ごとの集計 ----
     if 'block_stats' in py and 'block_stats' in js:
         compare_block_stats(py, js, res)
+    # ---- 13: 車の物差し ----
+    if 'car' in py and 'car' in js:
+        compare_car(py, js, res, kp, kj, perm)
     return res
+
+
+def compare_car(py, js, res, kp, kj, perm):
+    cp, cj = py['car'], js['car']
+    # ---- 13設定 ----
+    r = new(res, ITEMS['13設定'])
+    for k in ['t_count', 't_sum', 't_sum_by_mod3', 't_ones']:
+        if cp[k] == cj[k]:
+            r['match'] += 1
+        else:
+            r['mismatch'] += 1
+            r['details'].append(dict(field=k, py=cp[k], js=cj[k]))
+    for k in ['access_m_per_sec', 'snap_max_m', 'minutes', 'max_s']:
+        a, b = cp['rule'][k], cj['rule'][k]
+        same = (abs(a - b) < 1e-12) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else a == b
+        if same:
+            r['match'] += 1
+        else:
+            r['mismatch'] += 1
+            r['details'].append(dict(field='rule.' + k, py=a, js=b))
+    r['t'] = {k: cp[k] for k in ['t_count', 't_sum', 't_sum_by_mod3', 't_ones']}
+    assert cp['fac']['ids'] == cj['fac']['ids']
+    fmax = 0.0
+    for i, fid in enumerate(cp['fac']['ids']):
+        mp = dict(zip(cp['fac']['nodes'][i], cp['fac']['offsetCost'][i]))
+        mj = dict(zip(cj['fac']['nodes'][i], cj['fac']['offsetCost'][i]))
+        bad = [dict(node=n_, py=mp[n_], js=mj[n_]) for n_ in sorted(set(mp) & set(mj)) if abs(mp[n_] - mj[n_]) > TIME_TOL]
+        for n_ in set(mp) & set(mj):
+            fmax = max(fmax, abs(mp[n_] - mj[n_]))
+        if set(mp) == set(mj) and not bad:
+            r['match'] += 1
+        else:
+            r['mismatch'] += 1
+            r['details'].append(dict(facility=fid, only_py=sorted(set(mp) - set(mj)), only_js=sorted(set(mj) - set(mp)), offset_mismatch=bad))
+    r['facility_offset_max_diff_s'] = fmax
+
+    # ---- 13: 地点 ----
+    r = new(res, ITEMS['13'])
+    assert [o['name'] for o in cp['origins']] == [o['name'] for o in cj['origins']]
+    pairs_ok = pairs_bad = pairs_near = 0
+    maxdiff = 0.0
+    table = {}
+    ext = cp['rule']['ext_s']
+    for po, jo in zip(cp['origins'], cj['origins']):
+        name = po['name']
+        mp, mj = dict(zip(po['nodes'], po['offsetCost'])), dict(zip(jo['nodes'], jo['offsetCost']))
+        off_bad = [dict(node=n_, py=mp[n_], js=mj[n_]) for n_ in sorted(set(mp) & set(mj)) if abs(mp[n_] - mj[n_]) > TIME_TOL]
+        cand_ok = set(mp) == set(mj) and not off_bad and close(po['d0'], jo['d0'], DIST_TOL)
+        table[name] = dict(candidates=len(po['nodes']))
+        for m in [str(x) for x in cp['rule']['minutes']]:
+            lim = int(m) * 60
+            a, b = set(po['reach'][m]), set(jo['reach'][m])
+            table[name][m] = dict(py=len(a), js=len(b))
+            diffs, near_only = [], True
+            for fid in sorted(a ^ b):
+                dp, dj = po['time_ext'].get(str(fid)), jo['time_ext'].get(str(fid))
+                nr = dp is not None and dj is not None and abs(dp - dj) <= TIME_TOL and (abs(dp - lim) <= NEAR_S or abs(dj - lim) <= NEAR_S)
+                near_only &= nr
+                diffs.append(dict(facility=fid, in_py=fid in a, in_js=fid in b, time_py=dp, time_js=dj, limit=lim, near_limit=nr))
+            bad_t = []
+            for fid in sorted(a & b):                                # 分数ごとの探索で得た JS の所要時間と Python の所要時間
+                dp, dj = po['time_ext'].get(str(fid)), jo['time'][m].get(str(fid))
+                if dp is None or dj is None or abs(dp - dj) > TIME_TOL:
+                    bad_t.append(dict(facility=fid, time_py=dp, time_js=dj))
+                else:
+                    maxdiff = max(maxdiff, abs(dp - dj))
+            if cand_ok and not diffs and not bad_t:
+                r['match'] += 1
+                continue
+            d = dict(origin=name, minutes=int(m), py_count=len(a), js_count=len(b), diffs=diffs, time_mismatch=bad_t,
+                     candidates_ok=cand_ok, offset_mismatch=off_bad, only_py=sorted(set(mp) - set(mj)), only_js=sorted(set(mj) - set(mp)))
+            if cand_ok and diffs and near_only and not bad_t:
+                r['near_boundary'] += 1
+            else:
+                r['mismatch'] += 1
+            r['details'].append(d)
+        # 上限 + 2 秒までの全施設の所要時間
+        ep, ej = po['time_ext'], jo['time_ext']
+        for fid in set(ep) | set(ej):
+            dp, dj = ep.get(fid), ej.get(fid)
+            if dp is not None and dj is not None:
+                if abs(dp - dj) <= TIME_TOL:
+                    pairs_ok += 1
+                    maxdiff = max(maxdiff, abs(dp - dj))
+                else:
+                    pairs_bad += 1
+                    r['mismatch'] += 1
+                    r['details'].append(dict(origin=name, facility=int(fid), time_py=dp, time_js=dj, kind='time'))
+            else:
+                v = dp if dp is not None else dj
+                if abs(v - ext) <= NEAR_S:
+                    pairs_near += 1
+                else:
+                    pairs_bad += 1
+                    r['mismatch'] += 1
+                    r['details'].append(dict(origin=name, facility=int(fid), time_py=dp, time_js=dj, kind='one-sided'))
+    r['pairs_within_ext'] = dict(match=pairs_ok, mismatch=pairs_bad, near_ext_limit=pairs_near)
+    r['max_time_diff_s'] = maxdiff
+    r['table'] = table
+
+    # ---- 13格子 ----
+    r = new(res, ITEMS['13格子'])
+    gp, gj = cp['grid'], cj['grid']
+    r['unmatched_points'] = sum(1 for j in perm if j is None)
+    r['mismatch'] += r['unmatched_points']
+    ok_bad = 0
+    per_min = {}
+    maxd = 0.0
+    dist_bad = 0
+    for i, j in enumerate(perm):
+        if j is None:
+            continue
+        if gp['ok'][i] != gj['ok'][j]:
+            ok_bad += 1
+            r['mismatch'] += 1
+            if len(r['details']) < 200:
+                r['details'].append(dict(point=str(kp[i]), kind='ok', py=gp['ok'][i], js=gj['ok'][j]))
+        fp = {f: d for f, d in gp['fac'][i] if d <= cp['rule']['max_s']}
+        fj = {f: d for f, d in gj['fac'][j] if d <= cp['rule']['max_s']}
+        for f in set(fp) & set(fj):
+            dd = abs(fp[f] - fj[f])
+            maxd = max(maxd, dd)
+            if dd > TIME_TOL:
+                dist_bad += 1
+    for m in [str(x) for x in cp['rule']['minutes']]:
+        lim = int(m) * 60
+        pm = dict(match=0, mismatch=0, near_boundary=0)
+        for i, j in enumerate(perm):
+            if j is None:
+                continue
+            a, b = gp['counts'][m][i], gj['counts'][m][j]
+            if a == b:
+                r['match'] += 1
+                pm['match'] += 1
+                continue
+            fp = {f: d for f, d in gp['fac'][i]}
+            fj = {f: d for f, d in gj['fac'][j]}
+            sp_ = {f for f, d in fp.items() if d <= lim}
+            sj_ = {f for f, d in fj.items() if d <= lim}
+            diffs, near = [], True
+            for f in sorted(sp_ ^ sj_):
+                dp, dj = fp.get(f), fj.get(f)
+                nr = dp is not None and dj is not None and abs(dp - dj) <= TIME_TOL and (abs(dp - lim) <= NEAR_S or abs(dj - lim) <= NEAR_S)
+                near &= nr
+                diffs.append(dict(facility=f, in_py=f in sp_, in_js=f in sj_, time_py=dp, time_js=dj, near_limit=nr))
+            key = 'near_boundary' if (near and diffs) else 'mismatch'
+            r[key] += 1
+            pm[key] += 1
+            if len(r['details']) < 200:
+                r['details'].append(dict(point=str(kp[i]), minutes=int(m), py=a, js=b, diffs=diffs))
+        per_min[m] = pm
+    r['mismatch'] += dist_bad
+    r['ok_mismatch'] = ok_bad
+    r['ok_count'] = dict(py=sum(gp['ok']), js=sum(gj['ok']), points=gp['n'])
+    r['by_minute'] = per_min
+    r['pairs_with_time_diff_over_tol'] = dist_bad
+    r['max_time_diff_s'] = maxd
+    cnt = {m: gp['counts'][m] for m in per_min}
+    r['summary'] = {m: dict(zero=sum(1 for x in c if x == 0), max=max(c), median=sorted(c)[len(c) // 2]) for m, c in cnt.items()}
 
 
 BS_FIELDS = ['n', 'min', 'median', 'max']
@@ -593,6 +767,16 @@ def show(res):
             print('12 %-8s 不一致の町丁目 %d／中央値 最小 %s 最大 %s／n=0 の町丁目 %d %s／中央値が .5 の町丁目 %d（JS %d）／n の合計 %d'
                   % (key, v['mismatch_blocks'], v['median_min'], v['median_max'], len(v['n_zero']), v['n_zero'], len(v['median_half']),
                      v['median_half_js'], v['n_total']))
+    if ITEMS['13'] in res:
+        r = res[ITEMS['13設定']]
+        print('13設定 t', r['t'], '／ 施設の直線部分の費用の最大差 s', r['facility_offset_max_diff_s'])
+        r = res[ITEMS['13']]
+        print('13 所要時間の最大差 s', r['max_time_diff_s'], '／ 上限+2秒までの全施設の組', r['pairs_within_ext'])
+        for name, v in r['table'].items():
+            print('13 %s 候補 %d／3分 py %d js %d／5分 py %d js %d' % (name, v['candidates'], v['3']['py'], v['3']['js'], v['5']['py'], v['5']['js']))
+        r = res[ITEMS['13格子']]
+        print('13格子 ok', r['ok_count'], '不一致', r['ok_mismatch'], '／ 分数別', r['by_minute'], '／ 所要時間の最大差 s', r['max_time_diff_s'],
+              '／ 差が許容を超えた組', r['pairs_with_time_diff_over_tol'], '／ 届く施設数', r['summary'])
 
 
 def selftest(py_path, js_path, workdir):
@@ -655,6 +839,25 @@ def selftest(py_path, js_path, workdir):
         cs[k2]['min'][30] = (cs[k2]['min'][30] or 0) + 1
         cs[k3]['max'][40] = (cs[k3]['max'][40] or 0) + 1
         cs[k3]['median'][50] = None if cs[k3]['median'][50] is not None else 0.0
+    # 13設定: t の合計を +1／施設1件の直線部分の費用を +0.02 秒
+    # 13: 東雲一丁目・3分の集合に施設を1件足す／亀戸二丁目の施設1件の所要時間を +0.02 秒／豊洲五丁目の候補ノードを1つ減らす
+    # 13格子: 格子点1つの ok を反転／別の格子点の5分の施設数を +1
+    if 'car' in t:
+        c = t['car']
+        c['t_sum'] += 1
+        fi = next(i for i, x in enumerate(c['fac']['offsetCost']) if x)
+        c['fac']['offsetCost'][fi][0] += 0.02
+        cn = [o['name'] for o in c['origins']]
+        o = c['origins'][cn.index('東雲一丁目')]
+        o['reach']['3'].append(next(i for i in c['fac']['ids'] if i not in o['reach']['3']))
+        o = c['origins'][cn.index('亀戸二丁目')]
+        k = next(iter(o['time_ext']))
+        o['time_ext'][k] += 0.02
+        o = c['origins'][cn.index('豊洲五丁目')]
+        o['nodes'].pop()
+        o['offsetCost'].pop()
+        c['grid']['ok'][1500] = 1 - c['grid']['ok'][1500]
+        c['grid']['counts']['5'][1600] += 1
     path = os.path.join(workdir, 'py_tampered_tmp.json')
     json.dump(t, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
     try:
@@ -694,6 +897,29 @@ def selftest(py_path, js_path, workdir):
     allok &= cls
     # 12: NaN（null）どうしは一致、NaN と数値は不一致、0 と NaN も不一致
     nan_ok = same_value(None, None) and not same_value(None, 0) and not same_value(0, None) and same_value(2.5, 2.5) and not same_value(2.5, 2.0)
+    # 13: 許容内の差（所要時間 +0.005 秒）は不一致にしない／上限 180 秒に対し双方 180.003 秒で集合だけずれたら境界差
+    if 'car' in py:
+        py3, js3 = copy.deepcopy(py), copy.deepcopy(js)
+        o3 = py3['car']['origins'][0]
+        for k in list(o3['time_ext'])[:5]:
+            o3['time_ext'][k] += 0.005
+        r3 = compare(py3, js)[ITEMS['13']]
+        tol13 = r3['mismatch'] == base[ITEMS['13']]['mismatch']
+        print('項目13 許容内の差（所要時間 +0.005 秒）は不一致にしない:', '確認' if tol13 else '★不一致に数えた')
+        allok &= tol13
+        po, jo = py3['car']['origins'][1], js3['car']['origins'][1]
+        po['time_ext'] = dict(py['car']['origins'][1]['time_ext'])
+        fid = next(i for i in py3['car']['fac']['ids'] if i not in po['reach']['3'] and i not in jo['reach']['3'])
+        po['time_ext'][str(fid)] = 180.003
+        jo['time_ext'][str(fid)] = 180.003
+        po['reach']['3'] = sorted(po['reach']['3'] + [fid])
+        py3['car']['origins'][0]['time_ext'] = dict(py['car']['origins'][0]['time_ext'])
+        r4 = compare(py3, js3)[ITEMS['13']]
+        b4 = base[ITEMS['13']]
+        cls13 = r4['near_boundary'] == b4['near_boundary'] + 1 and r4['mismatch'] == b4['mismatch']
+        print('項目13 境界差の分類（上限 180 秒に対し双方 180.003 秒で集合だけずれた場合）: 境界差 %d -> %d、不一致 %d -> %d %s'
+              % (b4['near_boundary'], r4['near_boundary'], b4['mismatch'], r4['mismatch'], '正しく境界差に分類' if cls13 else '★分類できず'))
+        allok &= cls13
     print('項目12 null どうしは一致・null と 0 は不一致:', '確認' if nan_ok else '★判定が違う')
     allok &= nan_ok
     print('自己テスト', '合格' if allok else '不合格')

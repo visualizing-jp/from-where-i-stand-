@@ -1,6 +1,7 @@
 {
   "default": "koto",
   "cities": [
-    { "id": "koto", "name": "江東区" }
+    { "id": "koto", "name": "江東区" },
+    { "id": "kamiyama", "name": "神山町" }
   ]
 }

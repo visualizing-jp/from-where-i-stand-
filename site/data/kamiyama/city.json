@@ -1,0 +1,136 @@
+{
+  "id": "kamiyama",
+  "name": "神山町",
+  "title": "神山町の公共施設　俯瞰と主観",
+  "words": {
+    "resident": "町民",
+    "inside": "町内",
+    "whole": "町全体",
+    "outside": "町外",
+    "border": "町境"
+  },
+  "lat0": 33.98,
+  "travel": {
+    "mode": "car",
+    "label": "車",
+    "verb": "車で",
+    "minutes": [
+      5,
+      10,
+      15
+    ],
+    "defaultMinutes": 10,
+    "accessKmh": 20,
+    "circleKmh": 40,
+    "snapMaxM": 300,
+    "note": "国道は時速 40 km、県道 30〜35 km、細い町道 20 km と仮定",
+    "caveat": "車を運転できる人にとっての数です"
+  },
+  "categories": [
+    "役場・集会施設",
+    "学校",
+    "医療",
+    "福祉"
+  ],
+  "neighborLabels": [
+    "徳島市",
+    "吉野川市",
+    "美馬市",
+    "上勝町",
+    "佐那河内村",
+    "石井町",
+    "那賀町"
+  ],
+  "presets": [
+    {
+      "name": "神領（役場）",
+      "lon": 134.35042,
+      "lat": 33.96727
+    },
+    {
+      "name": "阿野（広野）",
+      "lon": 134.401563,
+      "lat": 34.026042
+    },
+    {
+      "name": "阿野（阿川）",
+      "lon": 134.354688,
+      "lat": 34.005208
+    },
+    {
+      "name": "鬼籠野",
+      "lon": 134.395312,
+      "lat": 33.980208
+    },
+    {
+      "name": "下分",
+      "lon": 134.320312,
+      "lat": 33.963542
+    },
+    {
+      "name": "上分",
+      "lon": 134.282813,
+      "lat": 33.957292
+    }
+  ],
+  "population": {
+    "method": "mesh",
+    "age": false,
+    "note": "令和2年国勢調査の 250 m メッシュの人口。メッシュの中心に住んでいるとみなした"
+  },
+  "blockSelect": false,
+  "views": {
+    "blocks": false
+  },
+  "sources": [
+    {
+      "label": "施設（役場・集会施設）",
+      "name": "国土数値情報（市町村役場等及び公的集会施設データ）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P05-2022.html",
+      "after": "2022年（CC BY 4.0）を加工"
+    },
+    {
+      "label": "施設（学校）",
+      "name": "国土数値情報（学校データ）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P29-2023.html",
+      "after": "2023年（CC BY 4.0）を加工"
+    },
+    {
+      "label": "施設（医療）",
+      "name": "国土数値情報（医療機関データ）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P04-2020.html",
+      "after": "2020年（CC BY 4.0）を加工"
+    },
+    {
+      "label": "施設（福祉）",
+      "name": "国土数値情報（福祉施設データ）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P14-2023.html",
+      "after": "2023年（CC BY 4.0、一部の地域に利用条件あり）を加工"
+    },
+    {
+      "label": "大字の境界と人口",
+      "name": "政府統計の総合窓口（e-Stat）",
+      "url": "https://www.e-stat.go.jp/",
+      "after": "令和2年国勢調査（小地域）を加工"
+    },
+    {
+      "label": "メッシュ人口",
+      "name": "政府統計の総合窓口（e-Stat）",
+      "url": "https://www.e-stat.go.jp/",
+      "after": "令和2年国勢調査 地域メッシュ統計（250 m）を加工"
+    },
+    {
+      "label": "周辺の市町村の境界",
+      "name": "国土数値情報（行政区域データ）",
+      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html",
+      "after": "2025年を加工"
+    },
+    {
+      "label": "道",
+      "name": "© OpenStreetMap contributors",
+      "url": "https://www.openstreetmap.org/copyright",
+      "after": "（ODbL）"
+    }
+  ],
+  "gridStepM": 250
+}

@@ -315,3 +315,17 @@ KotoWalk.gridReach(...) の weight：grid.block に -1 を含む、または gri
     ok = 1 の点は grid.weight のまま、ok = 0 の点は 0 にする（gridFromMesh は fixedWeight: true を付けて返す）
 ```
 - 道に結びつけられないメッシュ（ok = 0）の人口は、比較に入りません。その人数を画面の注記に出せるよう、`gridReach` の結果から数えます。
+
+### 実装で決めたこと（walk.js、2026-12-01。上の仕様の意味は変えずに、書かれていなかった点を補う）
+- 費用の単位を決めるのは `t` の有無だけです（`meta.cost` は見ません）。`t` が `null`・`undefined` のときは距離です。
+- 入力の検査：費用が秒で `accessMPerSec` が数（number）でないとき（省いたときを含む）は TypeError。0 以下・無限大・NaN は RangeError。`snapMaxM` は正の有限の数でなければ RangeError（費用が距離のときも同じ）。`t` の長さが辺の数と違うとき、`t` の値が 0 以上の有限の数でないときは RangeError（`d` と同じく、0 は受け付けます）。
+- `graph` に `costUnit`（`'seconds'` | `'meters'`）、`accessMPerSec`（費用が距離のときは `null`）、`snapMaxM`（省いたときは 150）を持たせます。
+- `graph.nearest(lon, lat, maxM)` の `maxM` の既定値は `snapMaxM` です（省いたときは 150 で、これまでと同じ）。
+- `offsetM` と `nearestM` は、費用の単位によらず直線距離（m）のままです。`offsetCost` は Float32Array で、倍精度の直線距離を `accessMPerSec` で割ってから Float32 に丸めます（Float32 の `offsetM` を割るのではない。差は 10⁻⁶ 秒程度）。距離のときは `offsetM` と同じ値です。
+- `reachFrom` は `loc.offsetCost` を初期値に使い、`offsetCost` のない `loc`（これまでの形）では `offsetM` を使います。`facilityMetersFromDist` と `gridReach` も、`snap.offsetCost` がなければ `snap.offsetM` を使います。
+- `snapFacilities` の結果は `{start, node, offsetM, offsetCost}`（`offsetM` は m、`offsetCost` は費用の単位）。
+- `reachedSegments(dist, maxCost)`、`countReach(gridReach, facMask, limitCost)` の上限も費用の単位です。`countReach` は `gridReach.maxM`（= `maxCost`）と比べます。
+- `city.json` の値から呼ぶときの換算（画面の側）：`accessMPerSec` = `accessKmh` ÷ 3.6、`snapMaxM` = `travel.snapMaxM`、`gridReach` の上限 = `minutes` の最大 × 60 秒、`countReach` の上限 = 分数 × 60 秒。直線距離の円の半径 = 分数 × `circleKmh` ÷ 60 × 1000 m。
+- `gridFromMesh(meshJson, blocksGeojson)`：地点の順は `cells` の順です。結果に `code`（メッシュコードの配列。`cells` の順）を足しています。中心を含む区域の判定は `buildGrid` と同じ内外判定（偶奇規則）で、複数に入るときは番号の小さい区域にします。`blocksGeojson` を省くと `block` はすべて -1 です。人口は 0 以上の有限の数を受け付け（`mesh.json` には 1 以上だけが入る約束）、それ以外と座標が数でないセルは RangeError、`cells` がないときは TypeError です。
+- `block` に -1 を含む地点の一覧は、`weightsFor` と `blockStats` に渡せません（区域の番号の検査で RangeError）。メッシュ人口の自治体で年代別の重みや区域ごとの比較を出すときは、別の作り方が要ります（いまは未対応）。
+- 道に結びつけられないメッシュの人口（画面の注記の人数）は、`gridReach` の結果からは直接返しません。`gridReach.ok[i] = 0` の点について `grid.weight[i]` を足して求めます。
