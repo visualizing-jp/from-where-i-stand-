@@ -20,6 +20,14 @@ EXPECTED_POP = 4647      # 令和2年国勢調査 小地域の人口の合計
 EXPECTED_HH = 2021
 EXPECTED_BLOCKS = 5
 
+# 施設の大区分（city.json の categories の順。build_facilities.py が付け、build_city.py が並べる）
+CAT_OFFICE = '役場・公民館・集会所'
+CAT_SCHOOL = '学校'
+CAT_MEDICAL = '医療'
+CAT_KIDS = '子ども'
+CAT_CARE = '介護・障害'
+CATEGORIES = [CAT_OFFICE, CAT_SCHOOL, CAT_MEDICAL, CAT_KIDS, CAT_CARE]
+
 # データ契約の距離の式。lat0 は city.json の lat0（神山町 33.98）
 LAT0 = 33.98
 M_PER_DEG_LON = 111320 * math.cos(LAT0 * math.pi / 180)

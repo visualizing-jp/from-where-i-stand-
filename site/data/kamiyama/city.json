@@ -30,11 +30,50 @@
     "listOrder": "かかる分数の短い順",
     "network": "車の道のネットワーク"
   },
+  "travels": [
+    {
+      "mode": "car",
+      "label": "車",
+      "verb": "車で",
+      "minutes": [
+        5,
+        10,
+        15
+      ],
+      "defaultMinutes": 10,
+      "accessKmh": 20,
+      "circleKmh": 40,
+      "snapMaxM": 300,
+      "note": "国道は時速 40 km、県道 30〜35 km、細い町道 20 km と仮定",
+      "caveat": "車を運転できる人にとっての数です",
+      "roads": "車の通れる道",
+      "listOrder": "かかる分数の短い順",
+      "network": "車の道のネットワーク"
+    },
+    {
+      "mode": "walk",
+      "label": "徒歩",
+      "verb": "歩いて",
+      "minutes": [
+        5,
+        10,
+        15
+      ],
+      "defaultMinutes": 10,
+      "mPerMin": 80,
+      "snapMaxM": 300,
+      "roads": "歩ける道",
+      "listOrder": "歩く分数の短い順",
+      "network": "車の道のネットワーク",
+      "note": "80 m を1分として計算。車の通れる道を歩くものとして数えています"
+    }
+  ],
   "categories": [
-    "役場・集会施設",
+    "役場・公民館・集会所",
     "学校",
     "医療",
-    "福祉"
+    "子ども",
+    "介護・障害"
   ],
   "neighborLabels": [
     "徳島市",
@@ -87,46 +126,28 @@
   "views": {
     "blocks": false
   },
+  "notes": [
+    "郵便局・駐在所・消防署・道の駅・温泉・商店などは入っていません（位置を載せてよい公開データがないため）",
+    "町の外（石井町・徳島市など）の施設は数えていません。町境に近い場所ほど、実際より少なく出ます",
+    "人口は国勢調査の 250 m メッシュで、老人ホームなどの入所者を含みます",
+    "医療機関は 2020 年時点のデータです。その後に開いた診療所は入っていません"
+  ],
   "sources": [
     {
-      "label": "施設（役場・集会施設）",
-      "name": "国土数値情報（市町村役場等及び公的集会施設データ）",
-      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P05-2022.html",
-      "after": "2022年（CC BY 4.0）を加工"
-    },
-    {
-      "label": "施設（学校）",
-      "name": "国土数値情報（学校データ）",
-      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P29-2023.html",
-      "after": "2023年（CC BY 4.0）を加工"
-    },
-    {
-      "label": "施設（医療）",
-      "name": "国土数値情報（医療機関データ）",
-      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P04-2020.html",
-      "after": "2020年（CC BY 4.0）を加工"
-    },
-    {
-      "label": "施設（福祉）",
-      "name": "国土数値情報（福祉施設データ）",
-      "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-P14-2023.html",
-      "after": "2023年（CC BY 4.0、一部の地域に利用条件あり）を加工"
+      "label": "施設",
+      "name": "国土数値情報（市町村役場等及び公的集会施設 2022・学校 2023・医療機関 2020・福祉施設 2023）",
+      "url": "https://nlftp.mlit.go.jp/ksj/",
+      "after": "を加工"
     },
     {
       "label": "大字の境界と人口",
       "name": "政府統計の総合窓口（e-Stat）",
       "url": "https://www.e-stat.go.jp/",
-      "after": "令和2年国勢調査（小地域）を加工"
-    },
-    {
-      "label": "メッシュ人口",
-      "name": "政府統計の総合窓口（e-Stat）",
-      "url": "https://www.e-stat.go.jp/",
-      "after": "令和2年国勢調査 地域メッシュ統計（250 m）を加工"
+      "after": "令和2年国勢調査を加工"
     },
     {
       "label": "周辺の市町村の境界",
-      "name": "国土数値情報（行政区域データ）",
+      "name": "国土数値情報（行政区域）",
       "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html",
       "after": "2025年を加工"
     },
