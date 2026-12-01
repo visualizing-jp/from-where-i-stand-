@@ -144,6 +144,46 @@ a { color: var(--green-text); }
   letter-spacing: 0.02em;
 }
 
+/* 見出しの中の自治体のドロップダウン（「［江東区 ▾］の公共施設　俯瞰と主観」）。文字の大きさと太さは見出しのまま、
+ * 下線と小さな「▾」で選べることを示す。高さは見出しの1行（1.3em）に収め、上段の高さを変えない。
+ * 「▾」の分だけ見出しが広がる（0.5em = 24px の見出しで 12px）。上段の問いの行が1行に収まる余裕（1600px の主観視点で約 13px）の中に収める */
+.city-pick {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  height: 1.3em;
+}
+.city-pick select {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  box-sizing: border-box;
+  height: 1.3em;
+  margin: 0;
+  padding: 0 0.5em 0 0;
+  font: inherit;
+  line-height: 1.3;
+  letter-spacing: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  cursor: pointer;
+}
+.city-pick select:hover { background: var(--hover-bg); }
+.city-pick::after {
+  content: "▾";
+  position: absolute;
+  right: 0;
+  top: 0;
+  font-size: 0.62em;
+  line-height: 2.1;               /* 1.3em ÷ 0.62：見出しの行の高さの中で上下の中央 */
+  color: var(--ink);
+  pointer-events: none;
+}
+.city-pick select option { font-size: 16px; font-weight: 400; }
+
 .switch {
   display: inline-flex;
   border: 2px solid var(--ink);
@@ -277,6 +317,9 @@ kbd {
 .bar-label { flex: 0 0 auto; font-weight: 700; color: var(--ink-2); }
 .bar-hint { color: var(--ink-3); font-size: 16px; }
 .bar-hint .nb { white-space: nowrap; }
+/* 車の物差しの前提（「車を運転できる人にとっての数です」）：注記と同じ大きさで、注記のあとに少し離して添える */
+.bar-hint.has-caveat { display: inline-flex; flex-wrap: wrap; column-gap: 0.8em; }
+.bar-hint .nb-caveat { color: var(--ink-2); }
 /* 町丁目の比較：地図の場所に出すもの（地図｜チャート）の切り替え。徒歩の分数の後ろ。ほかの視点では出さない */
 .bar-display { display: none; align-items: center; gap: 6px 10px; }
 body[data-view="blocks"] .bar-display { display: flex; }       /* 「80 m を1分として計算」と「（年代によらず同じ）」の間でだけ折り返す */

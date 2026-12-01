@@ -7,7 +7,8 @@
     "inside": "町内",
     "whole": "町全体",
     "outside": "町外",
-    "border": "町境"
+    "border": "町境",
+    "compare": "町全体"
   },
   "lat0": 33.98,
   "travel": {
@@ -24,7 +25,10 @@
     "circleKmh": 40,
     "snapMaxM": 300,
     "note": "国道は時速 40 km、県道 30〜35 km、細い町道 20 km と仮定",
-    "caveat": "車を運転できる人にとっての数です"
+    "caveat": "車を運転できる人にとっての数です",
+    "roads": "車の通れる道",
+    "listOrder": "かかる分数の短い順",
+    "network": "車の道のネットワーク"
   },
   "categories": [
     "役場・集会施設",
@@ -76,7 +80,8 @@
   "population": {
     "method": "mesh",
     "age": false,
-    "note": "令和2年国勢調査の 250 m メッシュの人口。メッシュの中心に住んでいるとみなした"
+    "note": "令和2年国勢調査の 250 m メッシュ人口",
+    "noteUnlinked": "道につながらない {n} 人を除く"
   },
   "blockSelect": false,
   "views": {

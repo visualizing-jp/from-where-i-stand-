@@ -31,6 +31,9 @@ KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値) → countRea
   - 上段（check_top。「画面の構成」の1と「町丁目の比較」の「切り替えと状態」）：視点の切り替えは「俯瞰視点」「主観視点」の2択で、「町丁目の比較」（#btn-blocks）はその外、
     上段の右端に小さく置く（切り替えより一段小さく、枠線だけ、文字 16px）。幅 800px 以上は切り替えと同じ行の右端、幅 800px 未満（799px で確認）は切り替えの次の行（問いの行の前）。
     上段は1行（390px は崩れのない折り返し）。表示中の視点のボタンだけ aria-pressed="true"。キー 1・2・3。右端のボタンと 3 キーはもう一度押すと入る前の視点（俯瞰・主観）に戻る。
+自治体が2つ（江東区・神山町。site/cities.json）になったので、上段の見出しの自治体名はドロップダウン（#city-select）。check_top で、江東区を選んだ状態で
+「江東区の公共施設　俯瞰と主観」と読めること、文字が見出しのままで見出しの行の中にあることを確かめる（上段が1行のままであることは、もとからの確かめのとおり）。
+神山町の画面は scripts/check_kamiyama.py で確かめる。
 パネルの整理（notes/ui-spec.md「パネルの整理（主観視点と町丁目の比較）」）：主観視点のパネルは、見出しの数字と円との比較の文、タブ（「届く施設」「区内全体との比較」）、選んでいるタブの中身の3つだけ。
 このスクリプトの既存の確認は、タブの中身ごとに次の前提で書き直してある。
   - 区内全体との比較（基準・年代・文・図・注記）の確認は「区内全体との比較」のタブ、絞り込みのボタンと届く施設の一覧の確認は「届く施設」のタブを選んでから行う。
@@ -63,6 +66,9 @@ checks = []
 N_FAC = 616
 N_EDU = 150
 N_FAC_WITHOUT_EDU = N_FAC - N_EDU   # 466
+# 自治体の一覧（site/cities.json）。見出しのドロップダウンの選択肢
+with open(ROOT + "site/cities.json", encoding="utf-8") as _fp:
+    CITY_OPTS = [[c["id"], c["name"]] for c in json.load(_fp)["cities"]]
 
 
 def ok(name, cond, detail=""):
@@ -2424,7 +2430,11 @@ TOP_JS = """() => {
     auxBg: cs(aux).backgroundColor, auxRadius: cs(aux).borderTopLeftRadius, swRadius: cs(sw).borderTopLeftRadius,
     qLineH: parseFloat(cs(q('#question-text')).lineHeight), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     inView: [R(h1), R(sw), R(aux), R(qs)].every((r) => r.l >= -0.5 && r.r <= document.documentElement.clientWidth + 0.5),
-    point: KotoApp.state.point
+    point: KotoApp.state.point,
+    city: (() => { const s = q('#city-select'); if (!s) return null;
+      return { inH1: h1.contains(s), value: s.value, opts: [...s.options].map((o) => [o.value, o.textContent]), aria: s.getAttribute('aria-label'),
+               text: s.selectedOptions[0].textContent + [...h1.childNodes].filter((n) => !(n.contains && n.contains(s))).map((n) => n.textContent).join(''),
+               fs: parseFloat(cs(s).fontSize), fw: cs(s).fontWeight, h1fs: parseFloat(cs(h1).fontSize), h1fw: cs(h1).fontWeight, sel: R(s) }; })()
   };
 }"""
 
@@ -2434,6 +2444,11 @@ def top_layout(page, tag, label, w, view):
     wide = w >= 800
     t, sw, aux, qr, h1 = e["top"], e["sw"], e["aux"], e["q"], e["h1"]
     cy = lambda r: (r["t"] + r["b"]) / 2
+    # 自治体が2つ（江東区・神山町）になったので、見出しの自治体名はドロップダウン（notes/ui-spec.md「自治体の切り替え」）。高さは見出しの1行の中
+    c = e["city"]
+    ok(f"{tag} {label}：見出しの自治体名はドロップダウン（#city-select、aria-label「自治体」、選択肢は cities.json の順 {CITY_OPTS}、選んでいるのは江東区）で、「江東区の公共施設　俯瞰と主観」と読める。文字は見出しのまま、見出しの行の中",
+       c is not None and c["inH1"] and c["aria"] == "自治体" and c["opts"] == CITY_OPTS and c["value"] == "koto" and c["text"] == "江東区の公共施設　俯瞰と主観"
+       and c["fs"] == c["h1fs"] and c["fw"] == c["h1fw"] and c["sel"]["t"] >= h1["t"] - 0.5 and c["sel"]["b"] <= h1["b"] + 0.5, c)
     ok(f"{tag} {label}：切り替えは2択（{e['swTexts']}）で、「町丁目の比較」はその外（上段のボタンは {e['topBtnIds']}）、文言「町丁目の比較」、キー 3、class=aux-view",
        e["swIds"] == ["btn-overview", "btn-subjective"] and e["swTexts"] == ["俯瞰視点", "主観視点"] and not e["auxInSwitch"] and e["auxParentTop"]
        and e["topBtnIds"] == ["btn-overview", "btn-subjective", "btn-blocks"] and e["auxText"] == "町丁目の比較" and e["auxKbd"] == "3" and e["auxDataView"] == "blocks" and "aux-view" in e["auxClass"].split(), e)
