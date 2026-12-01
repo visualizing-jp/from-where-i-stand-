@@ -77,7 +77,6 @@
     // 町丁目の比較：主観視点で見た「ここ」の数字を区全体に置き直す。問いは俯瞰の側（行政の問い）
     blocks: { who: '行政の問い', text: 'どの町が届きにくいか' }
   };
-  const VIEW_TITLES = { overview: '俯瞰', subjective: '主観', blocks: '町丁目の比較' };
 
   // 周辺の市区町村のうち、名前を地図に添えるもの（画面内に代表点が入るものだけ描く）
   const LABEL_NEIGHBORS = new Set(['中央区', '港区', '墨田区', '江戸川区', '品川区', '台東区', '大田区']);
@@ -739,7 +738,7 @@
     $('question-text').textContent = q.text;
     $('question-gloss').textContent = q.gloss || '';
     $('question-gloss').hidden = !q.gloss;
-    document.title = '江東区の公共施設　俯瞰と主観（' + VIEW_TITLES[state.view] + '）';
+    document.title = '公共施設　俯瞰と主観';
 
     $('subj-bar').hidden = !bar;
     $('map-guide').hidden = !(subj && !state.point);
