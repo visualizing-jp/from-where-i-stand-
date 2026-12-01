@@ -34,6 +34,7 @@ import shapely
 from shapely.geometry import shape
 
 # ---- 契約の定数 ---------------------------------------------------------
+# 距離の換算の緯度・徒歩の速さ・格子の間隔は、江東区の値（city.json の lat0・travel.mPerMin・gridStepM）。main() が city.json を読んで置き換える
 M_PER_DEG_LON = 111320 * math.cos(35.65 * math.pi / 180)
 M_PER_DEG_LAT = 110940
 SPEED = 80
@@ -316,12 +317,17 @@ def grid_walk(grid_cand, F, mat):
 
 
 def main():
+    global M_PER_DEG_LON, SPEED, GRID_STEP_M
     ap = argparse.ArgumentParser()
-    ap.add_argument('--data', default='site/data')
+    ap.add_argument('--data', default='site/data/koto')
     ap.add_argument('--out', default='scripts/verify/out/py.json')
     a = ap.parse_args()
     t0 = time.time()
 
+    city = load(os.path.join(a.data, 'city.json'))
+    M_PER_DEG_LON = 111320 * math.cos(city['lat0'] * math.pi / 180)
+    SPEED = city['travel']['mPerMin']
+    GRID_STEP_M = city['gridStepM']
     walk = load(os.path.join(a.data, 'walk.json'))
     facs = load(os.path.join(a.data, 'facilities.json'))
     blocks = load(os.path.join(a.data, 'blocks.geojson'))

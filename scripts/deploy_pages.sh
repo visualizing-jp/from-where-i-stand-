@@ -1,6 +1,7 @@
 #!/bin/sh
 # site/ の中身を gh-pages ブランチに公開する（GitHub Pages 用）。
-# リポジトリのルートで実行する。公開されるのは、いまの HEAD に入っている site/ の内容。
+# リポジトリのルートで実行する。公開されるのは、いまの HEAD に入っている site/ の内容（site/ をまるごと。
+# 自治体の一覧 site/cities.json と、自治体ごとのフォルダ site/data/<id>/（データと city.json）も含まれる）。
 #   sh scripts/deploy_pages.sh
 set -eu
 

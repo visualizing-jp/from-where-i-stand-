@@ -6,7 +6,7 @@
       --shp data-src/estat_boundary/r2ka13108.shp \
       --topojson data-src/tokyo_municipalities/13a.topojson \
       --age-zip data-src/estat_population/T001082_13.zip \
-      --out-dir site/data
+      --out-dir site/data/koto
 
 出力はすべて UTF-8・改行なし1行・座標は小数第6位丸め。
 ポリゴンの向きは D3 (d3-geo) 流：外周が時計回り、穴が反時計回り。

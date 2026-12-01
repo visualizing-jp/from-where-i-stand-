@@ -41,14 +41,15 @@ cd site
 python3 -m http.server 8000
 ```
 
-ブラウザで `http://localhost:8000` を開きます。`1` キーで俯瞰視点、`2` キーで主観視点に切り替わります。`L` キーで地名の表示と非表示が切り替わります。
+ブラウザで `http://localhost:8000` を開きます。自治体は URL の `?city=<id>` で選びます（`cities.json` にない id や指定なしのときは、既定の自治体。いまは `?city=koto` の江東区だけです）。自治体ごとの値（文言、距離の換算に使う緯度、徒歩の速さと分数、用意する地点、出典の行、見出しなど）は `site/data/<id>/city.json` にあり、項目の意味は `notes/data-contract.md` の「city.json」の節にあります。`1` キーで俯瞰視点、`2` キーで主観視点に切り替わります。`L` キーで地名の表示と非表示が切り替わります。
 
 ## 構成
 
 | 場所 | 内容 |
 |---|---|
 | `site/` | 配信するファイル。`index.html` `style.css` `app.js`（画面）、`walk.js`（徒歩圏の計算）、`vendor/d3.min.js`（D3 v7.9.0） |
-| `site/data/` | 前処理の出力。出典とライセンスは `site/data/README.md` |
+| `site/cities.json` | 自治体の一覧（id、名前、既定の自治体）。いまは江東区だけ |
+| `site/data/<id>/` | 自治体ごとのデータと設定。江東区は `site/data/koto/`（前処理の出力と、自治体の設定 `city.json`）。出典とライセンスは `site/data/koto/README.md` |
 | `data-src/` | 取得した元データ（加工していないもの）と、座標の補正の一覧 `facilities/corrections.json` |
 | `scripts/` | 前処理（Python）、ブラウザでの確認、検算のスクリプト |
 | `tests/` | `walk.js` の単体テスト |
@@ -63,7 +64,7 @@ python3 -m http.server 8000
 | 周辺の市区町村の境界 | 国土数値情報（行政区域） https://nlftp.mlit.go.jp/ksj/ | 国土数値情報の利用規約 |
 | 歩行者ネットワーク | © OpenStreetMap contributors https://www.openstreetmap.org/copyright | ODbL 1.0 |
 
-いずれも加工して使っています。加工の内容は `site/data/README.md` にあります。`site/data/walk.json` は OpenStreetMap の派生データベースで、ODbL 1.0 のもとで提供します。
+いずれも加工して使っています。加工の内容は `site/data/koto/README.md` にあります。`site/data/koto/walk.json` は OpenStreetMap の派生データベースで、ODbL 1.0 のもとで提供します。
 
 ## 徒歩圏の計算
 
@@ -84,7 +85,7 @@ python3 scripts/build_facilities.py \
   --csv data-src/facilities/131083_001_public_facility.csv \
   --boundary data-src/estat_boundary/r2ka13108.shp \
   --corrections data-src/facilities/corrections.json \
-  --out site/data/facilities.json \
+  --out site/data/koto/facilities.json \
   --report notes/facilities-report.md
 
 # 町丁目、区の外形、周辺の市区町村
@@ -92,14 +93,14 @@ python3 scripts/build_boundaries.py \
   --shp data-src/estat_boundary/r2ka13108.shp \
   --topojson data-src/tokyo_municipalities/13a.topojson \
   --age-zip data-src/estat_population/T001082_13.zip \
-  --out-dir site/data
+  --out-dir site/data/koto
 
 # 歩行者ネットワーク
 # 元データ（約32MB）はリポジトリに含めていません。Overpass API から取得します。
 curl -o data-src/osm/koto_highways.json \
   --data-urlencode "data@scripts/osm_query.overpassql" \
   https://overpass-api.de/api/interpreter
-python3 scripts/build_walk.py data-src/osm/koto_highways.json site/data/ward.geojson site/data/walk.json
+python3 scripts/build_walk.py data-src/osm/koto_highways.json site/data/koto/ward.geojson site/data/koto/walk.json
 ```
 
 いまの `walk.json` は、2026-11-28 時点の OpenStreetMap から作りました。

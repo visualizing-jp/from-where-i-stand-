@@ -1,0 +1,6 @@
+{
+  "default": "koto",
+  "cities": [
+    { "id": "koto", "name": "江東区" }
+  ]
+}

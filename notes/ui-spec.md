@@ -11,7 +11,7 @@
 - `site/index.html`、`site/style.css`、`site/app.js`
 - `site/walk.js`（計算。公開関数は `notes/data-contract.md`）
 - `site/vendor/d3.min.js`（D3 v7.9.0。`<script src="vendor/d3.min.js">` で読み込む）
-- `site/data/*.json`、`*.geojson`（`fetch` で相対パスから読み込む。形式は `notes/data-contract.md`）
+- `site/cities.json`、`site/data/<自治体の id>/*.json`、`*.geojson`（`fetch` で相対パスから読み込む。江東区は `site/data/koto/`。形式は `notes/data-contract.md`）
 
 スクリプトは通常の `<script src>` で読み込みます（ES modules は使いません）。外部のサーバーへは通信しません（Web フォントも読み込みません）。例外は、公開ドメイン（from-where-i-stand.structure-and-representation.com）で開いたときのアクセス解析だけです（`site/portfolio-analytics.js` が Google Tag Manager を読み込みます。手元や別のドメインでは読み込みません）。
 利用者が選んだ地点は、ブラウザの外へ送信しません。

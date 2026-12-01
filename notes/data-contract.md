@@ -4,12 +4,78 @@
 
 - `data-src/`：取得した元データ（加工しない）
 - `scripts/`：前処理スクリプト（Python）。元データのあるディレクトリの外に置き、`python3 -I scripts/xxx.py` で実行する
-- `site/`：配信する静的ファイル。`site/data/` に前処理の出力を置く
+- `site/`：配信する静的ファイル。自治体の一覧 `site/cities.json` と、自治体ごとのフォルダ `site/data/<id>/`（前処理の出力と、自治体の設定 `city.json`）を置く。江東区は `site/data/koto/`
 - `notes/`：前処理の報告と決定事項
 
-座標はすべて経度・緯度（度）で、小数第6位に丸めます。JSONはUTF-8、改行なしの1行出力です。
+座標はすべて経度・緯度（度）で、小数第6位に丸めます。JSONはUTF-8、改行なしの1行出力です。ただし、人が書き換える設定（`cities.json`、`city.json`）は、読みやすい形に整えた JSON です。
 
-## site/data/facilities.json
+以下の見出しの `site/data/koto/` は、江東区のフォルダです。ほかの自治体のフォルダにも、同じ名前のファイルを置きます（自治体ごとに内容が違うファイルの扱いは「city.json」の節）。
+
+## site/cities.json
+
+自治体の一覧です。起動時に最初に読みます。
+
+```json
+{"default": "koto", "cities": [{"id": "koto", "name": "江東区"}]}
+```
+
+- `cities`：選べる自治体。`id` は URL の `?city=<id>` に使う名前で、データのフォルダ `site/data/<id>/` の名前と同じにする。`name` は自治体名
+- `default`：既定の自治体の `id`。`?city=` がない・空・`cities` にない `id` のときは、この自治体を出す（`default` も一覧にないときは、先頭の自治体）
+
+## site/data/koto/city.json
+
+自治体ごとの設定です。画面の文言、距離の換算に使う緯度、移動の手段と分数、用意する地点、出典の行など、「江東区」に固有で、コードに書いていた値をここに置きます。`app.js` が起動時に `cities.json` → 選んだ自治体の `city.json` → その自治体のデータ（`facilities.json` `blocks.geojson` `ward.geojson` `neighbors.geojson` `walk.json`。ファイル名は自治体によらず同じ）の順に読み、このファイルから文言・緯度・物差し・地点・出典・見出しを作ります。`<title>`（「公共施設　俯瞰と主観」）は、どの自治体でも `index.html` のままです。
+
+```json
+{
+  "id": "koto", "name": "江東区", "title": "江東区の公共施設　俯瞰と主観",
+  "words": {"resident": "区民", "inside": "区内", "whole": "区全体", "outside": "区外", "border": "区境"},
+  "lat0": 35.65,
+  "travel": {"mode": "walk", "label": "徒歩", "verb": "歩いて", "minutes": [5, 10, 15], "defaultMinutes": 10, "mPerMin": 80,
+             "note": "80 m を1分として計算（年代によらず同じ）"},
+  "categories": ["公園・河川", "教育", "..."],
+  "neighborLabels": ["中央区", "港区", "..."],
+  "presets": [{"name": "亀戸二丁目"}, "..."],
+  "population": {"method": "blocks", "age": true, "note": "...", "noteAge": "..."},
+  "views": {"blocks": true},
+  "sources": [{"label": "施設", "name": "江東区「公共施設一覧」", "url": "https://...", "after": "（CC BY 4.0）を加工"}, "..."],
+  "gridStepM": 100
+}
+```
+
+- `id`：自治体の id。フォルダ `site/data/<id>/` の名前と同じにする（違うときは、フォルダの名前で読み込み、コンソールに警告を出す）
+- `name`：自治体名。地図の `aria-label`（「江東区の地図。…」）に使う
+- `title`：上段の見出し（`<h1>`）の文字
+- `words`：文言の言い分け。文の中の語を、自治体に合わせて入れ替える
+  - `resident`：住民（「区民」。年代つきは「15歳未満の区民」のように前に年代を付ける）
+  - `inside`：自治体の中（「区内」。「区内全体との比較」「区内の地点」「区内の格子点」を作る）
+  - `whole`：自治体全体（「区全体」。「区全体の件数」「区全体を表示」を作る）
+  - `outside`：自治体の外（「区外」。町丁目の比較の注意書き「区外の施設は数えていない…」）
+  - `border`：自治体の境（「区境」。同じ注意書き「区境の町は実際より少なく出ます」）
+- `lat0`：距離の換算に使う緯度（度）。経度1度の長さ M_PER_DEG_LON = 111320 × cos(lat0 × π / 180) を決める（江東区 35.65）。`createGraph`・`buildGrid`・`distM` の `refLat` に渡す。`walk.json` の `lat0`（ネットワークの座標の原点）とは別のもの
+- `travel`：物差し（移動の手段と時間）
+  - `mode`：移動の手段。いまは `walk` だけ（それ以外のときは、読み込みを止めてエラーを出す）
+  - `label`：手段の名前（「徒歩」。操作の帯のラベルと、分数のボタンの `aria-label`「徒歩の分数」）
+  - `verb`：「…て届く」の言い方（「歩いて」。「歩いて10分で届く施設」「歩いて届く道」など）
+  - `minutes`：選べる分数（江東区は 5・10・15）。大きい分数の円が地図に収まる表示から、地名を町名から町丁目名に切り替える。`gridReach` の上限は、`minutes` の最大 × `mPerMin`
+  - `defaultMinutes`：起動時に選んでいる分数。`minutes` のどれか
+  - `mPerMin`：歩く速さ（m/分。江東区は 80）。年代によらず同じ
+  - `note`：操作の帯に添える文。全角の「（」から後ろ（「（年代によらず同じ）」）は、狭い幅で別の行へ折り返せる別のまとまりとして出し、町丁目の比較では出さない
+- `categories`：施設の大区分の名前を、表示の順に並べた配列（江東区は件数の多い順にしてある）。書いていない大区分（`facilities.json` にあるもの）は、件数の多い順にそのあとへ並べる。省略すると、件数の多い順。`facilities.json` に1件もない名前は出さない
+- `neighborLabels`：名前を地図に添える周辺の市区町村（`neighbors.geojson` の `name`）。画面の中に代表点があるものだけ描く
+- `presets`：用意する地点（操作の帯のボタン。順に並べる）。`name` は、同じ名前の町丁目（`blocks.geojson` の `name`）の代表点（`cx`, `cy`）が地点になる。`lon` と `lat` を書けば、それが地点（町丁目に関係ない場所を置くとき）。どちらもなければ、そのボタンは出さない
+- `population`：人口の置き方
+  - `method`：`blocks`（小地域の中は均等）。いまは `blocks` だけ（`mesh`（メッシュ人口）は未対応で、読み込みを止めてエラーを出す）
+  - `age`：`blocks.geojson` に年代別の人口（`age`）があるか。`false` のときは、年代のボタンを出さず、人口基準は全年齢だけ
+  - `note`：「区内全体との比較」の図の下に出す、人口（全年齢）の注記
+  - `noteAge`：同じ、年代を選んだときの注記（省略すると `note`）。面積基準の注記は「`words.inside` に `gridStepM` m 間隔で置いた地点。川や海の上を除く」で、ここには書かない
+- `views`：`blocks`：「町丁目の比較」（上段の右端のボタンと 3 キー）を出すか。`false` のときは、ボタンを隠し、3 キーも効かない
+- `sources`：出典の行（地図の下）。1つが1行で、「`label`：（`name` を `url` へのリンクにしたもの）`after`」を作る（`after` は、リンクのあとに続く文字。ライセンスなどを書く）
+- `gridStepM`：「区内全体との比較」と「町丁目の比較」に使う格子点の間隔（m。江東区は 100）
+
+自治体の差でいまは決まっていない項目（`travel.mode` が `car` のときの道の種類ごとの速さと `circle`、`population.method` が `mesh` のときの扱い、データのファイル名が自治体で違うとき）は、`notes/multi-city-design.md` にあります。
+
+## site/data/koto/facilities.json
 
 公共施設の配列です。
 
@@ -23,7 +89,7 @@
 - `sub`：元データの「小区分」
 - `addr`：元データの「所在地_連結表記」
 
-## site/data/blocks.geojson
+## site/data/koto/blocks.geojson
 
 町丁目のポリゴン（GeoJSON FeatureCollection）です。
 
@@ -56,29 +122,29 @@
     | 65歳以上 | 109,993 | 9 | 110,002 |
     | 75歳以上 | 54,654 | 5 | 54,659 |
 
-## site/data/ward.geojson
+## site/data/koto/ward.geojson
 
 江東区全体の外形（町丁目ポリゴンすべての和集合）を1つのFeatureにしたものです。
 
-## site/data/neighbors.geojson
+## site/data/koto/neighbors.geojson
 
 江東区以外の東京都の市区町村の外形です。`properties` は `{"code": "13102", "name": "中央区"}` とします。
 
 ## 距離の計算（Python と JavaScript で同じ式を使う）
 
-2点間の距離（m）は平面近似で求めます。
+2点間の距離（m）は平面近似で求めます。緯度は、自治体ごとに `city.json` の `lat0`（距離の換算に使う緯度。江東区は 35.65）です。
 
 ```
-M_PER_DEG_LON = 111320 * cos(35.65 * π / 180)
+M_PER_DEG_LON = 111320 * cos(lat0 * π / 180)      // lat0 = 35.65（江東区）
 M_PER_DEG_LAT = 110940
 dx = (lon2 - lon1) * M_PER_DEG_LON
 dy = (lat2 - lat1) * M_PER_DEG_LAT
 d  = sqrt(dx*dx + dy*dy)
 ```
 
-徒歩の速さは 80 m/分 です。
+徒歩の速さは、自治体ごとに `city.json` の `travel.mPerMin`（江東区は 80 m/分）です。
 
-## site/data/walk.json
+## site/data/koto/walk.json
 
 OpenStreetMap から作る歩行者ネットワークです。このファイルには OpenStreetMap 由来のデータだけを入れます（施設や人口のデータは入れません）。
 
@@ -116,12 +182,19 @@ O か F に候補ノードがないとき、歩く距離は Infinity です。�
 ブラウザでは `<script src="walk.js">` で読み込み、グローバル変数 `KotoWalk` を使います。Node.js では `require('./walk.js')` で同じものが得られます。
 
 ```
-KotoWalk.M_PER_DEG_LON, KotoWalk.M_PER_DEG_LAT, KotoWalk.SPEED_M_PER_MIN (= 80)
+KotoWalk.DEFAULT_REF_LAT (= 35.65)
+KotoWalk.M_PER_DEG_LON (= DEFAULT_REF_LAT での経度1度の長さ), KotoWalk.M_PER_DEG_LAT, KotoWalk.SPEED_M_PER_MIN (= 80)
 KotoWalk.SNAP_MAX_M (= 150), KotoWalk.SNAP_MARGIN_M (= 20)
-KotoWalk.distM(lon1, lat1, lon2, lat2) -> m
+KotoWalk.mPerDegLon(refLat) -> m   // 緯度 refLat（度）での経度1度の長さ = 111320 * cos(refLat * π / 180)。省くと M_PER_DEG_LON。-90〜90 の数でないときは RangeError
+KotoWalk.distM(lon1, lat1, lon2, lat2, refLat) -> m   // refLat は距離の換算に使う緯度（省くと 35.65）
 
-KotoWalk.createGraph(walkJson) -> graph
+// 距離の換算に使う緯度 refLat（city.json の lat0）：固定値ではなく、グラフと格子を作るときの options.refLat で渡す。
+//   省くと 35.65（江東区）で、渡さない呼び出しの結果は変わらない。createGraph と buildGrid には、同じ値を渡す。
+//   walk.json の lat0（ノードの座標の原点）とは別のもの。南北の距離（M_PER_DEG_LAT）は緯度によらない。
+
+KotoWalk.createGraph(walkJson, options) -> graph      // options = {refLat}（省略可）
   graph.nodeCount, graph.edgeCount
+  graph.refLat, graph.mPerDegLon                      // このグラフが距離の換算に使っている緯度と、経度1度の長さ（m）
   graph.lon(i), graph.lat(i)
   graph.nearest(lon, lat, maxM = 150) -> {node, offsetM}   // 直線距離で最も近いノード。maxM 以内になければ node = -1, offsetM = Infinity
   graph.locate(lon, lat) -> {nodes: Int32Array, offsetM: Float32Array, nearestM}
@@ -141,9 +214,9 @@ KotoWalk.facilityMetersFromDist(snap, dist, maxM) -> Float32Array(施設数)
     // dist は graph.reachFrom の結果。各施設まで歩く距離 = min over 候補 b [ dist[b] + 直線距離(b, F) ]
     // maxM を超える施設、届かない施設は Infinity
 
-KotoWalk.buildGrid(blocksGeojson, stepM = 100) -> {lon: Float64Array, lat: Float64Array, block: Int32Array, weight: Float64Array}
+KotoWalk.buildGrid(blocksGeojson, stepM = 100, options) -> {lon: Float64Array, lat: Float64Array, block: Int32Array, weight: Float64Array}
     // 町丁目ポリゴンの内側にある格子点。block は blocksGeojson.features の番号
-    // 格子は、全町丁目の外接矩形の南西の角を起点に stepM 間隔で置く。ポリゴンの境界上の点は内側とみなす
+    // 格子は、全町丁目の外接矩形の南西の角を起点に stepM 間隔で置く（間隔を度に直すのに options.refLat の緯度を使う。createGraph と同じ値にする）。ポリゴンの境界上の点は内側とみなす
     // weight は人口の重み = その町丁目の人口 ÷ その町丁目に入った格子点の数
     // 人口が1以上で格子点が1つも入らない町丁目は、代表点（cx, cy）を1点として加える
     // weight の合計は全町丁目の人口の合計に一致する
@@ -180,4 +253,4 @@ KotoWalk.blockStats(grid, ok, counts, blockCount) -> {n: Int32Array, min: Float6
 年代を選んだときの人口基準の重みは、`KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値)` です。
 
 
-町丁目の比較では、`KotoWalk.blockStats(grid, gridReach.ok, KotoWalk.countReach(gridReach, facMask, 分数 × 80), 町丁目の数)` を使います。
+町丁目の比較では、`KotoWalk.blockStats(grid, gridReach.ok, KotoWalk.countReach(gridReach, facMask, 分数 × 徒歩の速さ（city.json の travel.mPerMin）), 町丁目の数)` を使います。

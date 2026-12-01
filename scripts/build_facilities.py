@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""江東区「公共施設一覧」CSV から site/data/facilities.json を作る。
+"""江東区「公共施設一覧」CSV から site/data/koto/facilities.json を作る。
 
 使い方:
   python3 -I scripts/build_facilities.py \
       --csv data-src/facilities/131083_001_public_facility.csv \
       --boundary data-src/estat_boundary/r2ka13108.shp \
       --corrections data-src/facilities/corrections.json \
-      --out site/data/facilities.json \
+      --out site/data/koto/facilities.json \
       --report notes/facilities-report.md
 
 処理の決まり（notes/data-contract.md 参照）:
@@ -228,7 +228,7 @@ def main():
     w("")
     w("- 入力：`data-src/facilities/131083_001_public_facility.csv`（江東区「公共施設一覧」）")
     w("- 境界：`data-src/estat_boundary/r2ka13108.shp`（町丁目ポリゴン %d 件。水面調査区を含む全ポリゴンの和集合で判定）" % len(polys))
-    w("- 出力：`site/data/facilities.json`")
+    w("- 出力：`%s`" % a.out)
     w("- 補正の一覧：`data-src/facilities/corrections.json`（`--corrections`）")
     w("- スクリプト：`scripts/build_facilities.py`（`--csv --boundary --corrections --out --report` を引数に取る）")
     w("- 行番号はCSVファイルの行番号（1行目が見出し）")

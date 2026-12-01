@@ -4,7 +4,7 @@
 使い方（リポジトリのルートで実行）:
     python3 -I scripts/build_walk.py <koto_highways.json> <ward.geojson> <walk.json>
 
-処理（notes/data-contract.md の「距離の計算」「site/data/walk.json」に従う）:
+処理（notes/data-contract.md の「距離の計算」「site/data/koto/walk.json」に従う）:
     1. 歩ける道の選別（osmnx 2.2.0 の歩行者用フィルタと同じ条件。Overpass の正規表現と同じく部分一致）
     2. 江東区の外形から 600 m 以内のノードだけを残す（way は範囲内の連続部分だけ残る）
     3. 最大の連結成分だけを残す
