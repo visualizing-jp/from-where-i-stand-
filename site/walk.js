@@ -1,5 +1,5 @@
 /*
- * KotoWalk: 歩行者ネットワーク上の到達距離の計算（江東区の公共施設の教材用）
+ * KotoWalk: 歩行者ネットワーク上の到達距離の計算（公共施設の教材用。名前は江東区の版から引き継いだもの）
  *
  * ブラウザでは <script src="walk.js"> で読み込むとグローバル変数 KotoWalk になり、
  * Node.js では require('./walk.js') で同じものが得られます。外部ライブラリには依存しません。
@@ -20,7 +20,9 @@
 
   // ---------------------------------------------------------------- 定数と距離
 
-  var M_PER_DEG_LON = 111320 * Math.cos(35.65 * Math.PI / 180);
+  // 経度1度の長さ（m）は緯度で決まる。refLat（距離の換算に使う緯度）を渡さないときは江東区の 35.65 度（M_PER_DEG_LON）
+  var DEFAULT_REF_LAT = 35.65;
+  var M_PER_DEG_LON = 111320 * Math.cos(DEFAULT_REF_LAT * Math.PI / 180);
   var M_PER_DEG_LAT = 110940;
   var SPEED_M_PER_MIN = 80;
   // 地点とネットワークの結びつけ（notes/data-contract.md）：最寄りのノードが SNAP_MAX_M を超えて遠いと候補なし。
@@ -28,9 +30,19 @@
   var SNAP_MAX_M = 150;
   var SNAP_MARGIN_M = 20;
 
-  /** 2点間の距離（m）。データ契約の平面近似。 */
-  function distM(lon1, lat1, lon2, lat2) {
-    var dx = (lon2 - lon1) * M_PER_DEG_LON;
+  /** 緯度 refLat（度）での、経度1度の長さ（m）。refLat を省くと M_PER_DEG_LON（35.65 度）。 */
+  function mPerDegLon(refLat) {
+    if (refLat === undefined || refLat === null) return M_PER_DEG_LON;
+    var lat = Number(refLat);
+    if (!isFinite(lat) || lat < -90 || lat > 90) {
+      throw new RangeError('refLat は -90 以上 90 以下の緯度（度）にしてください');
+    }
+    return 111320 * Math.cos(lat * Math.PI / 180);
+  }
+
+  /** 2点間の距離（m）。データ契約の平面近似。refLat は距離の換算に使う緯度（省くと 35.65 度）。 */
+  function distM(lon1, lat1, lon2, lat2, refLat) {
+    var dx = (lon2 - lon1) * mPerDegLon(refLat);
     var dy = (lat2 - lat1) * M_PER_DEG_LAT;
     return Math.sqrt(dx * dx + dy * dy);
   }
@@ -40,8 +52,9 @@
   /**
    * walk.json から graph を作る。
    * 隣接リストは CSR 形式の型付き配列。最近傍・候補ノードの探索用に、1マス約100mの一様な格子の索引も作る。
+   * options.refLat：距離の換算に使う緯度（度。city.json の lat0）。省くと 35.65。walk.json の lat0（ノード座標の原点）とは別のもの。
    */
-  function createGraph(walkJson) {
+  function createGraph(walkJson, options) {
     if (!walkJson || !walkJson.xy || !walkJson.e) {
       throw new TypeError('createGraph: walkJson に xy と e が必要です');
     }
@@ -56,6 +69,9 @@
     if (!isFinite(lon0) || !isFinite(lat0) || !isFinite(q)) {
       throw new TypeError('createGraph: lon0, lat0, q が数ではありません');
     }
+
+    var refLat = options ? options.refLat : undefined;
+    var mLon = mPerDegLon(refLat);      // 経度1度の長さ（m）。以下の距離はすべてこの値で換算する
 
     var n = xyIn.length / 2;
     var m = eIn.length / 3;
@@ -116,7 +132,7 @@
     var idxMaxLon = 0;
     var idxMaxLat = 0;
     var cellM = 100;
-    var cellLon = cellM / M_PER_DEG_LON;
+    var cellLon = cellM / mLon;
     var cellLat = cellM / M_PER_DEG_LAT;
     var nx = 0;
     var ny = 0;
@@ -134,7 +150,7 @@
       }
       // 1マス約100m。外れ値でマス数が膨らむ場合だけ、マスを2倍ずつ大きくして上限を守る。
       for (;;) {
-        cellLon = cellM / M_PER_DEG_LON;
+        cellLon = cellM / mLon;
         cellLat = cellM / M_PER_DEG_LAT;
         nx = Math.floor((idxMaxLon - idxMinLon) / cellLon) + 1;
         ny = Math.floor((idxMaxLat - idxMinLat) / cellLat) + 1;
@@ -172,7 +188,7 @@
       var end = cellStart[c + 1];
       for (var p = cellStart[c]; p < end; p++) {
         var v = cellNodes[p];
-        var dx = (lonArr[v] - qLon) * M_PER_DEG_LON;
+        var dx = (lonArr[v] - qLon) * mLon;
         var dy = (latArr[v] - qLat) * M_PER_DEG_LAT;
         var d2 = dx * dx + dy * dy;
         // 上限との比較は distM と同じ「sqrt(d2) が maxM 以下」。2乗での比較は丸めで食い違うので、ふるい落としにだけ使う
@@ -250,7 +266,7 @@
       var d0 = near.offsetM;
       var radius = Math.min(d0 + SNAP_MARGIN_M, SNAP_MAX_M);
       // 丸めで取りこぼさないよう、マスの範囲だけ ほんの少し広げる（候補かどうかは下の距離の比較で決める）
-      var radLon = radius / M_PER_DEG_LON * (1 + 1e-9) + 1e-12;
+      var radLon = radius / mLon * (1 + 1e-9) + 1e-12;
       var radLat = radius / M_PER_DEG_LAT * (1 + 1e-9) + 1e-12;
       var ia = Math.max(0, Math.floor((lon - radLon - idxMinLon) / cellLon));
       var ib = Math.min(nx - 1, Math.floor((lon + radLon - idxMinLon) / cellLon));
@@ -264,7 +280,7 @@
           var end = cellStart[c + 1];
           for (var p = cellStart[c]; p < end; p++) {
             var v = cellNodes[p];
-            var dx = (lonArr[v] - lon) * M_PER_DEG_LON;
+            var dx = (lonArr[v] - lon) * mLon;
             var dy = (latArr[v] - lat) * M_PER_DEG_LAT;
             var d = Math.sqrt(dx * dx + dy * dy);
             if (d <= radius) {
@@ -429,6 +445,8 @@
     return {
       nodeCount: n,
       edgeCount: m,
+      refLat: refLat === undefined || refLat === null ? DEFAULT_REF_LAT : Number(refLat),
+      mPerDegLon: mLon,
       lon: function (i2) { return lonArr[i2]; },
       lat: function (i2) { return latArr[i2]; },
       nearest: nearest,
@@ -544,9 +562,11 @@
    * 町丁目ポリゴンの内側にある格子点（stepM m 間隔）。
    * 格子は、全町丁目の外接矩形の南西の角を起点に置く。
    * 複数の町丁目に入る点（境界上）は、番号の小さい町丁目に入れる。
+   * options.refLat：距離の換算に使う緯度（度。city.json の lat0）。省くと 35.65。createGraph に渡した値と同じにする。
    */
-  function buildGrid(blocksGeojson, stepM) {
+  function buildGrid(blocksGeojson, stepM, options) {
     if (stepM === undefined) stepM = 100;
+    var mLon = mPerDegLon(options ? options.refLat : undefined);
     if (!(stepM > 0) || !isFinite(stepM)) throw new RangeError('buildGrid: stepM は正の数にしてください');
     var features = (blocksGeojson && blocksGeojson.features) || [];
     var nb = features.length;
@@ -595,7 +615,7 @@
     var claim = new Int32Array(0);
     var nx = 0;
     var ny = 0;
-    var dLon = stepM / M_PER_DEG_LON;
+    var dLon = stepM / mLon;
     var dLat = stepM / M_PER_DEG_LAT;
 
     if (minLon <= maxLon && minLat <= maxLat) {
@@ -910,11 +930,13 @@
   }
 
   return {
+    DEFAULT_REF_LAT: DEFAULT_REF_LAT,
     M_PER_DEG_LON: M_PER_DEG_LON,
     M_PER_DEG_LAT: M_PER_DEG_LAT,
     SPEED_M_PER_MIN: SPEED_M_PER_MIN,
     SNAP_MAX_M: SNAP_MAX_M,
     SNAP_MARGIN_M: SNAP_MARGIN_M,
+    mPerDegLon: mPerDegLon,
     distM: distM,
     createGraph: createGraph,
     snapFacilities: snapFacilities,

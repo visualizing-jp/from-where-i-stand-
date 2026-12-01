@@ -58,7 +58,7 @@ os.makedirs(SHOTS8, exist_ok=True)
 issues = []
 checks = []
 
-# 施設データ（site/data/facilities.json）に由来する期待値。データを作り直したら、ここを直す
+# 施設データ（site/data/koto/facilities.json）に由来する期待値。データを作り直したら、ここを直す
 # （防災倉庫3件の座標を直して 613 → 616。教育は 150 件のまま）。下の整合の確認で、ファイルの中身と一致することを確かめる
 N_FAC = 616
 N_EDU = 150
@@ -114,7 +114,7 @@ READ = """() => {
 
 REF = """async ([lon, lat, mins, cats]) => {
   if (!window.__ref) {
-    const [walk, fac, blocks] = await Promise.all(['data/walk.json', 'data/facilities.json', 'data/blocks.geojson']
+    const [walk, fac, blocks] = await Promise.all(['data/koto/walk.json', 'data/koto/facilities.json', 'data/koto/blocks.geojson']
       .map((u) => fetch(u).then((r) => r.json())));
     const g = KotoWalk.createGraph(walk);
     const snap = KotoWalk.snapFacilities(g, fac);
@@ -502,7 +502,7 @@ def lum(c):
 # ---------------------------------------------------------------- 地名・ドロップダウンの確認に使う、アプリとは別の書き方
 
 def load_blocks():
-    with open(ROOT + "site/data/blocks.geojson", encoding="utf-8") as fp:
+    with open(ROOT + "site/data/koto/blocks.geojson", encoding="utf-8") as fp:
         return [f["properties"] for f in json.load(fp)["features"]]
 
 
@@ -521,7 +521,7 @@ for _n in BLOCK_NAMES:
 BLOCK_BY_NAME = {b["name"]: b for b in BLOCKS}
 
 # 施設データ（大区分ごとの小区分と件数を、アプリとは別に数える）
-with open(ROOT + "site/data/facilities.json", encoding="utf-8") as _fp:
+with open(ROOT + "site/data/koto/facilities.json", encoding="utf-8") as _fp:
     FAC = json.load(_fp)
 CAT_TOTAL = {}
 for _f in FAC:
@@ -2526,7 +2526,7 @@ def check_top(p):
 
 def data_checks():
     """上の N_FAC などが、配信している facilities.json の中身と一致していること（期待値を直し忘れていないか）。"""
-    with open(ROOT + "site/data/facilities.json", encoding="utf-8") as fp:
+    with open(ROOT + "site/data/koto/facilities.json", encoding="utf-8") as fp:
         fac = json.load(fp)
     ok(f"facilities.json：{N_FAC} 件、id は 1 から順の連番", len(fac) == N_FAC and [f["id"] for f in fac] == list(range(1, N_FAC + 1)), len(fac))
     ok(f"facilities.json：教育は {N_EDU} 件、教育を除くと {N_FAC_WITHOUT_EDU} 件", sum(f["cat"] == "教育" for f in fac) == N_EDU and sum(f["cat"] != "教育" for f in fac) == N_FAC_WITHOUT_EDU)

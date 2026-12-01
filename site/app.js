@@ -1,10 +1,10 @@
-/* 江東区の公共施設　俯瞰と主観
+/* 公共施設　俯瞰と主観（自治体ごとの値は city.json。江東区は site/data/koto/city.json）
  *
  * 構成（このファイルを上から下へ）
- *   1. 定数
+ *   1. 定数と、自治体の設定（applyCity が city.json から決める値）
  *   2. 状態（state は1つのオブジェクト。変えるときは setState(patch)、すると render() が走る）
  *   3. 要素と地図の入れ物（レイヤー）
- *   4. データの読み込み
+ *   4. データの読み込み（起動：cities.json → 選んだ自治体の city.json → その自治体のデータ。自治体は URL の ?city=<id>）
  *   5. 地図：配置（layout）、描画（drawGeometry）、拡大・移動（zoom と camera）
  *   6. render()：renderHeader / syncLayout / renderFilter / renderCamera /
  *        renderOverviewMap / renderOverviewPanel /
@@ -48,26 +48,35 @@
 
   // ---------- 1. 定数 ----------
 
-  const URLS = {
-    facilities: 'data/facilities.json',
-    blocks: 'data/blocks.geojson',
-    ward: 'data/ward.geojson',
-    neighbors: 'data/neighbors.geojson',
-    walk: 'data/walk.json'
+  // 自治体の一覧と、自治体ごとのデータの場所（data/<id>/）。ファイル名は自治体によらず同じ
+  const CITIES_URL = 'cities.json';
+  const DATA_FILES = {
+    city: 'city.json',
+    facilities: 'facilities.json',
+    blocks: 'blocks.geojson',
+    ward: 'ward.geojson',
+    neighbors: 'neighbors.geojson',
+    walk: 'walk.json'
   };
+  const dataUrl = (id, key) => 'data/' + id + '/' + DATA_FILES[key];
 
-  // 距離の式は notes/data-contract.md と同じ（walk.js が入るまでの、地図の拡大用）
-  const M_PER_DEG_LON = 111320 * Math.cos(35.65 * Math.PI / 180);
+  // 距離の式は notes/data-contract.md と同じ。経度1度の長さは city.json の lat0 で決める（walk.js の mPerDegLon と同じ式）
   const M_PER_DEG_LAT = 110940;
-  const SPEED_M_PER_MIN = 80;
 
-  const MINUTE_CHOICES = [5, 10, 15];
-
-  const PRESET_NAMES = [
-    '亀戸二丁目', '大島六丁目', '北砂五丁目',
-    '東陽四丁目', '門前仲町一丁目', '南砂二丁目',
-    '豊洲五丁目', '東雲一丁目', '有明一丁目'
-  ];
+  // ---- 自治体の設定：ここから applyCity() が決める値（city.json を読む前は空）
+  let city = null;                 // 読み込んだ city.json
+  let URLS = {};                   // データの場所
+  let M_PER_DEG_LON = NaN;         // 経度1度の長さ（m）
+  let SPEED_M_PER_MIN = NaN;       // 移動の速さ（m/分）。travel.mPerMin
+  let MINUTE_CHOICES = [];         // 選べる分数。travel.minutes
+  let LABEL_NEIGHBORS = new Set(); // 名前を地図に添える周辺の市区町村（画面内に代表点が入るものだけ描く）。neighborLabels
+  let GRID_STEP_M = NaN;           // 区内全体との比較に使う格子点の間隔。gridStepM
+  let GRID_MAX_M = NaN;            // gridReach の上限（選べる最大の分数 × 速さ）
+  let WORDS = {};                  // 文言の言い分け（words と、そこから作る語）
+  let AGE_CHOICES = [];            // 人口基準のときに選べる年代（人口に年代の項目がないときは「全年齢」だけ）
+  let COMPARE_NOTES = {};          // 図の下に出す注記（基準と年代ごとに決まった1行）
+  let SCOPE_NOTE = {};
+  let LEGEND_ITEMS = [];           // 地図の左下の凡例（主観視点）。CSS の .key-〜 が記号の見た目
 
   const QUESTIONS = {
     overview: { who: '行政の問い', text: '施設の配置に偏りはないか' },
@@ -78,30 +87,20 @@
     blocks: { who: '行政の問い', text: 'どの町が届きにくいか' }
   };
 
-  // 周辺の市区町村のうち、名前を地図に添えるもの（画面内に代表点が入るものだけ描く）
-  const LABEL_NEIGHBORS = new Set(['中央区', '港区', '墨田区', '江戸川区', '品川区', '台東区', '大田区']);
-
-  const GRID_STEP_M = 100;       // 区内全体との比較に使う格子点の間隔
-  const GRID_MAX_M = 1200;       // gridReach の上限（15分 × 80 m）
   const NO_ROAD_TEXT = 'この近くに歩ける道のデータがありません';
   const BASIS_CHOICES = [
     { key: 'pop', label: '人口' },
     { key: 'area', label: '面積' }
   ];
-  // 人口基準のときに選べる年代（blocks.geojson の age のキー）。who は文の主語と、図の縦軸の名前に使う
-  const AGE_CHOICES = [
-    { key: 'all', label: '全年齢', who: '区民' },
-    { key: 'u15', label: '15歳未満', who: '15歳未満の区民' },
-    { key: 'a15_64', label: '15〜64歳', who: '15〜64歳の区民' },
-    { key: 'a65', label: '65歳以上', who: '65歳以上の区民' },
-    { key: 'a75', label: 'うち75歳以上', who: '75歳以上の区民' }    // ボタンの文字は「うち」つき（65歳以上の内数）。文の主語と縦軸の名前は「75歳以上の区民」
+  // 人口基準のときに選べる年代（blocks.geojson の age のキー）。ageChoices(resident) が who に「区民」などの語を入れる。
+  // who は文の主語と、図の縦軸の名前に使う
+  const ageChoices = (resident) => [
+    { key: 'all', label: '全年齢', who: resident },
+    { key: 'u15', label: '15歳未満', who: '15歳未満の' + resident },
+    { key: 'a15_64', label: '15〜64歳', who: '15〜64歳の' + resident },
+    { key: 'a65', label: '65歳以上', who: '65歳以上の' + resident },
+    { key: 'a75', label: 'うち75歳以上', who: '75歳以上の' + resident }    // ボタンの文字は「うち」つき（65歳以上の内数）。文の主語と縦軸の名前は「75歳以上の区民」など
   ];
-  // 図の下に常に出す注記（基準と年代ごとに決まった1行）
-  const COMPARE_NOTES = {
-    popAll: '令和2年国勢調査の人口。町丁目内は均等とみなした推計',
-    popAge: '令和2年国勢調査（年齢不詳を除く）。町丁目内は均等とみなした推計',
-    area: '区内に 100 m 間隔で置いた地点。川や海の上を除く'
-  };
   const BLOCK_NA_TEXT = '計算できません';     // 町丁目内に計算できる地点（gridReach.ok = 1 の格子点）が1つもないとき
   const BLOCK_LEVELS = 5;                    // 中央値の塗り分けの段階
   const BLOCK_FEW_MAX = 5;                   // 人が住む町丁目の中央値の最大値がこれ未満のときは 1 件刻み
@@ -119,19 +118,15 @@
   const CHART_AXIS_TITLE = '届く施設数（点＝町内の中央値、線＝最小〜最大）';
   const CHART_NOPOP_TEXT = '人口 0';
   const CHART_HERE_PREFIX = 'いまの地点：';
-  const SCOPE_NOTE = { ward: '区全体の件数', reach: '届く施設の内訳' };
   // 主観視点のタブ（パネルの整理）。順は左から右。矢印キーで隣へ移る
   const PANEL_TABS = ['reach', 'compare'];
   const TARGET_NAMES_MAX = 3;        // 「対象：…」の行に書く大区分の名前の数（4つ以上のときは、3つまで書いて「ほか」）
-  const LEGEND_ITEMS = [             // 地図の左下の凡例（主観視点）。CSS の .key-〜 が記号の見た目
-    ['key-reached', '歩いて届く'], ['key-hollow', '円の中だが届かない'], ['key-road', '歩いて届く道'], ['key-circle', '直線距離の円']
-  ];
 
   // 地名（地図の上の文字）
   const PLACE_FONT_PX = 14;      // 画面上の文字の大きさ。地図を拡大・縮小しても変えない
   const PLACE_HALO_PX = 3;       // 白い縁取りの太さ（画面上）
   const PLACE_PAD_PX = 2;        // 文字どうしの間に空ける余白（画面上）
-  const PLACE_SWITCH_MINUTES = 15;   // この分数の円（半径 = 分数 × 80 m）が収まる表示から、町丁目名にする
+  // 町丁目名に切り替えるのは、選べる最大の分数の円（半径 = 分数 × 速さ）が収まる表示から（layout）
   const PLACE_SWITCH_MARGIN = 0.9;   // 切り替える倍率 = 15分の円が収まる倍率 × 0.9（そのすぐ手前でも町丁目名のまま。浮動小数点の誤差も吸収）
   const FIT_RATIO = 0.42;        // 円が収まる表示：円の半径が、地図の短い辺の 42%（cameraTarget と placeSwitchK で共通）
   // 町丁目名から末尾の「○丁目」を除くと町名になる（丁目のない町丁目は、町丁目名がそのまま町名）
@@ -151,11 +146,11 @@
     panelTab: 'reach',     // 主観視点のパネルのタブ：'reach'（届く施設。既定）| 'compare'（区内全体との比較）。地点・分数・視点を変えても保つ
     blockDisplay: 'map',   // 町丁目の比較で、地図の場所に出すもの：'map'（地図）| 'chart'（チャート）。町丁目の比較を出入りしても保つ（俯瞰・主観では常に地図）
     cats: new Set(),       // 選ばれている大区分（読み込み後に全部入れる）
-    minutes: 10,           // 徒歩の分数（5 | 10 | 15）
+    minutes: NaN,          // 移動の分数（city.json の travel.minutes のどれか。既定は travel.defaultMinutes。applyCity が決める）
     point: null,           // null | {lon, lat, preset: 町丁目名 | null}。ラベルはその地点の町丁目名（pointLabel）
     basis: 'pop',          // 区内全体との比較の基準：'pop'（人口）| 'area'（面積）
     age: 'all',            // 人口基準のときの年代：'all' | 'u15' | 'a15_64' | 'a65' | 'a75'（面積基準にしても保つ）
-    labels: true           // 江東区の地名を出すか（周辺の区名は常に出す）
+    labels: true           // 自治体内の地名を出すか（周辺の市区町村名は常に出す）
   };
 
   // 読み込んだデータ
@@ -248,6 +243,86 @@
     });
   }
 
+  // 自治体を選ぶ：URL の ?city=<id>。指定がない・空・一覧にない id のときは、cities.json の既定の自治体
+  function pickCityId(cities) {
+    const ids = (cities.cities || []).map((c) => c.id);
+    const asked = new URLSearchParams(window.location.search).get('city');
+    if (asked && ids.indexOf(asked) >= 0) return asked;
+    if (ids.indexOf(cities.default) >= 0) return cities.default;
+    if (!ids.length) throw new Error(CITIES_URL + ' に自治体がありません');
+    return ids[0];
+  }
+
+  // city.json の値から、このファイルの設定（上の let）と、ページの文言を決める。起動時に1回だけ。id は選んだ自治体の id（フォルダ data/<id>/ の名前）
+  function applyCity(cfg, id) {
+    const tr = cfg.travel, words = cfg.words, pop = cfg.population;
+    if (tr.mode !== 'walk') throw new Error('移動の手段 ' + tr.mode + ' には未対応です（city.json の travel.mode）');
+    if (pop.method !== 'blocks') throw new Error('人口の置き方 ' + pop.method + ' には未対応です（city.json の population.method）');
+    if (cfg.id !== id) console.warn('city.json の id（' + cfg.id + '）がフォルダの名前（' + id + '）と違います。フォルダの名前で読み込みます');
+    city = cfg;
+    URLS = {};
+    for (const key of ['facilities', 'blocks', 'ward', 'neighbors', 'walk']) URLS[key] = dataUrl(id, key);
+    M_PER_DEG_LON = 111320 * Math.cos(cfg.lat0 * Math.PI / 180);
+    SPEED_M_PER_MIN = tr.mPerMin;
+    MINUTE_CHOICES = tr.minutes.slice();
+    LABEL_NEIGHBORS = new Set(cfg.neighborLabels || []);
+    GRID_STEP_M = cfg.gridStepM;
+    GRID_MAX_M = Math.max(...MINUTE_CHOICES) * SPEED_M_PER_MIN;
+    state.minutes = tr.defaultMinutes;
+
+    // 文言：words（resident、inside、whole、outside、border）と、travel.verb から作る
+    WORDS = Object.assign({}, words, {
+      verb: tr.verb,
+      insideAll: words.inside + '全体',                 // 「区内全体」
+      insidePoints: words.inside + 'の地点'              // 「区内の地点」（面積基準の文の主語）
+    });
+    SCOPE_NOTE = { ward: words.whole + 'の件数', reach: '届く施設の内訳' };
+    AGE_CHOICES = pop.age === false ? ageChoices(words.resident).slice(0, 1) : ageChoices(words.resident);
+    COMPARE_NOTES = {
+      popAll: pop.note,
+      popAge: pop.noteAge || pop.note,
+      area: words.inside + 'に ' + GRID_STEP_M + ' m 間隔で置いた地点。川や海の上を除く'
+    };
+    LEGEND_ITEMS = [
+      ['key-reached', tr.verb + '届く'], ['key-hollow', '円の中だが届かない'], ['key-road', tr.verb + '届く道'], ['key-circle', '直線距離の円']
+    ];
+    applyCityToDom();
+  }
+
+  // ページの中の、自治体ごとに違う文言（index.html は自治体によらない中立の文言を持ち、ここで置き換える）。
+  // <title> は、どの自治体でも index.html の「公共施設　俯瞰と主観」のまま（renderHeader も同じ値を書く）
+  function applyCityToDom() {
+    const tr = city.travel;
+    document.querySelector('header.top h1').textContent = city.title;
+    $('map-svg').setAttribute('aria-label', city.name + 'の地図。町丁目と公共施設の位置を示します。');
+    $('subj-travel-label').textContent = tr.label;
+    $('subj-minute-btns').setAttribute('aria-label', tr.label + 'の分数');
+    // 注記：全角の「（」から後ろ（「（年代によらず同じ）」など）は、狭いときに別の行へ折り返せる別のまとまり（町丁目の比較では出さない）
+    const cut = tr.note.indexOf('（');
+    const main = cut < 0 ? tr.note : tr.note.slice(0, cut), aside = cut < 0 ? '' : tr.note.slice(cut);
+    const hint = $('subj-travel-note');
+    hint.replaceChildren(el('span', 'nb', main));
+    if (aside) hint.appendChild(el('span', 'nb nb-age', aside));
+    $('ptab-compare').textContent = WORDS.insideAll + 'との比較';
+    $('subj-compare').setAttribute('aria-label', WORDS.insideAll + 'との比較');
+    $('zoom-reset').setAttribute('aria-label', WORDS.whole + 'を表示');
+    $('blocks-note-outside').textContent = WORDS.outside + 'の施設は数えていないので、' + WORDS.border + 'の町は実際より少なく出ます';
+    $('btn-blocks').hidden = !(city.views && city.views.blocks);
+    // 出典（地図の下の行）：「<label>：<a>名前</a><after>」。行と行のあいだの空白（index.html に書いていたときの改行）も同じように入れる
+    const items = [];
+    for (const src of city.sources) {
+      const li = el('li');
+      const a = el('a', null, src.name);
+      a.href = src.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      li.append(src.label + '：', a, src.after || '');
+      items.push(document.createTextNode('\n'), li);
+    }
+    items.push(document.createTextNode('\n'));
+    $('source-list').replaceChildren(...items);
+  }
+
   function load() {
     return Promise.all([
       loadJSON(URLS.facilities), loadJSON(URLS.blocks),
@@ -258,14 +333,21 @@
       data.ward = ward;
       data.neighbors = neighbors;
 
+      // 大区分：city.json の categories の順（書いていないものは、件数の多い順にそのあとへ）。categories がなければ件数の多い順
       const counts = d3.rollup(facilities, (v) => v.length, (d) => d.cat);
+      const catRank = new Map((city.categories || []).map((n, i) => [n, i]));
+      const rankOf = (name) => (catRank.has(name) ? catRank.get(name) : catRank.size);
       data.catList = Array.from(counts, ([name, count]) => ({ name, count }))
-        .sort((a, b) => b.count - a.count);
+        .sort((a, b) => rankOf(a.name) - rankOf(b.name) || b.count - a.count);
       state.cats = new Set(data.catList.map((c) => c.name));
 
+      // 用意する地点：lon・lat があればそれ、なければ同じ名前の町丁目の代表点（cx, cy）。どちらもなければ出さない
       const byName = new Map(blocks.features.map((f) => [f.properties.name, f.properties]));
-      data.presets = PRESET_NAMES.filter((n) => byName.has(n))
-        .map((n) => ({ name: n, lon: byName.get(n).cx, lat: byName.get(n).cy }));
+      data.presets = city.presets
+        .filter((p) => (isFinite(p.lon) && isFinite(p.lat)) || byName.has(p.name))
+        .map((p) => (isFinite(p.lon) && isFinite(p.lat)
+          ? { name: p.name, lon: p.lon, lat: p.lat }
+          : { name: p.name, lon: byName.get(p.name).cx, lat: byName.get(p.name).cy }));
       blockIndexByKey = new Map(blocks.features.map((f, i) => [f.properties.key, i]));
       data.blockList = blocks.features.map((f) => ({
         name: f.properties.name, lon: f.properties.cx, lat: f.properties.cy, town: townOf(f.properties.name)
@@ -282,9 +364,9 @@
       return;
     }
     loadJSON(URLS.walk).then((json) => {
-      walk.graph = KotoWalk.createGraph(json);
+      walk.graph = KotoWalk.createGraph(json, { refLat: city.lat0 });
       walk.snap = KotoWalk.snapFacilities(walk.graph, data.facilities);
-      walk.grid = KotoWalk.buildGrid(data.blocks, GRID_STEP_M);
+      walk.grid = KotoWalk.buildGrid(data.blocks, GRID_STEP_M, { refLat: city.lat0 });
       walk.gridStatus = 'computing';
       render();              // 地点の計算はすぐ使える。比較の欄は「区内全体を計算中」
       // 画面に描いたあとで、重い計算を始める
@@ -504,11 +586,11 @@
     zoom.extent([[0, 0], [W, H]])
       .translateExtent([[-W * 0.25, -H * 0.25], [W * 1.25, H * 1.25]]);
 
-    // 地名を町名から町丁目名に切り替える倍率：主観視点で 15 分の円が収まる表示（cameraTarget と同じ式）の倍率の 0.9 倍。
+    // 地名を町名から町丁目名に切り替える倍率：主観視点で、選べる最大の分数（江東区は 15 分）の円が収まる表示（cameraTarget と同じ式）の倍率の 0.9 倍。
     // 円の半径の画面上の長さ（メルカトルの x）は緯度によらないので、区の中心で測った値がどの地点でも同じになる。
     // 地図の大きさが変わるたびに（layout）決め直すので、画面の大きさによらず「15分の円が収まる表示 = 町丁目名」になる
     const c = d3.geoCentroid(data.ward);
-    placeSwitchK = PLACE_SWITCH_MARGIN * fitK(c[0], c[1], PLACE_SWITCH_MINUTES * SPEED_M_PER_MIN);
+    placeSwitchK = PLACE_SWITCH_MARGIN * fitK(c[0], c[1], Math.max(...MINUTE_CHOICES) * SPEED_M_PER_MIN);
     measureUiRects();
   }
 
@@ -746,7 +828,7 @@
     // 地図の左上のボタン：俯瞰は「全体」、主観は「地点」
     const reset = $('zoom-reset');
     reset.textContent = subj ? '地点' : '全体';
-    reset.setAttribute('aria-label', subj ? '選んだ地点と円が収まる表示に戻す' : '区全体を表示');
+    reset.setAttribute('aria-label', subj ? '選んだ地点と円が収まる表示に戻す' : WORDS.whole + 'を表示');
     reset.disabled = subj && !state.point;
 
     $('labels-toggle').setAttribute('aria-pressed', String(state.labels));
@@ -933,7 +1015,7 @@
     listKey = null;
     $('sec-note').hidden = false;
     $('overview-note').textContent = state.point
-      ? '印は、選んだ地点です。主観視点（2）で、ここから歩いて届く施設を見られます。'
+      ? '印は、選んだ地点です。主観視点（2）で、ここから' + WORDS.verb + '届く施設を見られます。'
       : '地図をクリックすると、その地点を選んで主観視点に切り替えます。';
   }
 
@@ -1022,7 +1104,7 @@
   function dotInfo(item, s, reached, full) {
     const d = item.d;
     const walkLine = reached
-      ? '歩いて約' + walkMinutes(item.m) + '分（' + fmt(Math.round(item.m)) + ' m）'
+      ? WORDS.verb + '約' + walkMinutes(item.m) + '分（' + fmt(Math.round(item.m)) + ' m）'
       : '直線 ' + fmt(Math.round(s.straight[item.i])) + ' m だが、道沿いでは届かない';
     return {
       title: d.name,
@@ -1117,7 +1199,7 @@
     }
 
     const sm = summarize(s);
-    showHeadline('歩いて' + state.minutes + '分で届く施設', fmt(sm.reached.length), '');
+    showHeadline(WORDS.verb + state.minutes + '分で届く施設', fmt(sm.reached.length), '');
     renderCircle($('sec-circle'), s, sm);
 
     // タブ（状態は state.panelTab）と、選んでいるタブの中身だけを描く（隠れている側は、タブを切り替えたときに描く）
@@ -1218,7 +1300,7 @@
     const h = el('h2', null, '届く施設の一覧');
     h.appendChild(el('span', 'h-note', '（歩く分数の短い順・' + fmt(sm.reached.length) + ' 件）'));
     if (!sm.reached.length) {
-      slot.replaceChildren(h, el('p', 'subj-message', '歩いて' + state.minutes + '分で届く施設はありません。'));
+      slot.replaceChildren(h, el('p', 'subj-message', WORDS.verb + state.minutes + '分で届く施設はありません。'));
       return;
     }
     const ul = el('ul', 'reach-list');
@@ -1267,7 +1349,7 @@
     }
     head.appendChild(grp);
 
-    // 年代（人口基準のときだけ）。基準の下に1行。1行に収まらない幅では折り返す
+    // 年代（人口基準のときだけ）。基準の下に1行。1行に収まらない幅では折り返す。人口に年代の項目がない自治体（city.json の population.age が false）では作らない
     const ages = el('div', 'ages');
     ages.id = 'compare-age';
     ages.setAttribute('role', 'group');
@@ -1281,7 +1363,7 @@
       ages.appendChild(b);
     }
 
-    const wait = el('p', 'subj-message compare-wait', '区内全体を計算中');
+    const wait = el('p', 'subj-message compare-wait', WORDS.insideAll + 'を計算中');
     wait.id = 'compare-wait';
     wait.setAttribute('role', 'status');
     const empty = el('p', 'subj-message compare-empty', '大区分を1つ以上選ぶと、比較を表示します');
@@ -1309,7 +1391,7 @@
     sizer.setAttribute('aria-hidden', 'true');
     body.append(sentence, chart, note, sizer);
 
-    slot.append(head, ages, wait, empty, body);
+    slot.append(head, ...(city.population.age === false ? [] : [ages]), wait, empty, body);
 
     // 欄の幅が変わったら、図を描き直す（フォントの大きさを保つため、図の座標は実際の幅で作る）
     if (window.ResizeObserver) {
@@ -1327,7 +1409,7 @@
     $('compare-empty').hidden = mode !== 'empty';
     $('compare-body').hidden = mode !== 'body';
     $('compare-basis').hidden = mode !== 'body';
-    $('compare-age').hidden = mode !== 'body';
+    if ($('compare-age')) $('compare-age').hidden = mode !== 'body';
   }
 
   // 年代ごとの格子点の重み：KotoWalk.weightsFor(grid, gridReach.ok, 各町丁目の age の値)。
@@ -1360,12 +1442,12 @@
   function renderCompare(slot, s, sm) {
     slot.hidden = false;
     if (walk.gridStatus === 'error') {
-      $('compare-wait').textContent = '区内全体の計算に失敗しました。';
+      $('compare-wait').textContent = WORDS.insideAll + 'の計算に失敗しました。';
       setCompareMode('wait');
       return;
     }
     if (walk.gridStatus !== 'ready') {
-      $('compare-wait').textContent = '区内全体を計算中';
+      $('compare-wait').textContent = WORDS.insideAll + 'を計算中';
       setCompareMode('wait');
       return;
     }
@@ -1380,7 +1462,7 @@
     });
     // 年代：人口基準のときだけ見せる（面積基準では見えなくする。行の高さは保つので、切り替えても下の要素は動かない。
     // 選んでいた年代は state に残る）
-    $('compare-age').classList.toggle('is-off', state.basis !== 'pop');
+    if ($('compare-age')) $('compare-age').classList.toggle('is-off', state.basis !== 'pop');
     slot.querySelectorAll('.ages button').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.age === state.age));
     });
@@ -1398,7 +1480,7 @@
     // 面積基準は gridReach.ok（川や海の上の格子点 = 0 は数えない）
     const weights = state.basis === 'pop' ? ageWeights(state.age) : walk.gridReach.ok;
     const share = KotoWalk.shareBelow(counts, weights, value);   // {below, equal}
-    const who = state.basis === 'pop' ? currentAge().who : '区内の地点';
+    const who = state.basis === 'pop' ? currentAge().who : WORDS.insidePoints;
 
     const sentence = $('compare-sentence');
     fillSentence(sentence, who, share, value);
@@ -1408,7 +1490,7 @@
     const sizer = $('compare-sizer');
     let tallest = 0;
     const variants = AGE_CHOICES.map((c) => [c.who, KotoWalk.shareBelow(counts, ageWeights(c.key), value)])
-      .concat([['区内の地点', KotoWalk.shareBelow(counts, walk.gridReach.ok, value)]]);
+      .concat([[WORDS.insidePoints, KotoWalk.shareBelow(counts, walk.gridReach.ok, value)]]);
     for (const [w, sh] of variants) {
       fillSentence(sizer, w, sh, value);
       tallest = Math.max(tallest, sizer.offsetHeight);
@@ -1483,7 +1565,7 @@
       .attr('width', '100%')
       .attr('role', 'img')
       .attr('data-ih', ih).attr('data-ymax', y.domain()[1]).attr('data-maxv', maxV)
-      .attr('aria-label', '区内の格子点ごとに、歩いて届く施設数の分布を、1施設刻みの階段状の面で示した図。' + label + '。');
+      .attr('aria-label', WORDS.inside + 'の格子点ごとに、' + WORDS.verb + '届く施設数の分布を、1施設刻みの階段状の面で示した図。' + label + '。');
     const g = svgC.append('g').attr('transform', 'translate(' + m.left + ',' + m.top + ')');
 
     // 目盛りの線と文字
@@ -1811,7 +1893,7 @@
     $('blocks-sort-desc').setAttribute('aria-pressed', String(state.blockSort === 'desc'));
     $('blocks-sort-asc').setAttribute('aria-pressed', String(state.blockSort === 'asc'));
 
-    const lead = '歩いて' + state.minutes + '分で届く施設（町丁目ごとの中央値）';
+    const lead = WORDS.verb + state.minutes + '分で届く施設（町丁目ごとの中央値）';
     const b = computeBlocks();
     if (walk.error) {
       showHeadlineMessage(walk.error, 'is-error');
@@ -1829,8 +1911,8 @@
   // 一覧と図の代わりに出す案内（比較する値がないとき）。なければ null
   function blocksNotice(b) {
     if (walk.error) return { text: walk.error, cls: 'is-error' };
-    if (walk.gridStatus === 'error') return { text: '区内全体の計算に失敗しました。', cls: 'is-error' };
-    if (!b) return { text: '区内全体を計算中' };          // 格子点ごとの計算が終わるまで
+    if (walk.gridStatus === 'error') return { text: WORDS.insideAll + 'の計算に失敗しました。', cls: 'is-error' };
+    if (!b) return { text: WORDS.insideAll + 'を計算中' };          // 格子点ごとの計算が終わるまで
     if (b.maskCount === 0) return { text: CATS_NONE_TEXT };
     return null;
   }
@@ -2155,7 +2237,7 @@
     const labeledIdx = Array.from(new Set([most, least, hereIdx].filter((i) => i >= 0))).sort((a, c) => colByIndex.get(a).k - colByIndex.get(c).k);
 
     const first = living.length ? b.rows[most] : null, last = living.length ? b.rows[least] : null;
-    root.attr('aria-label', '町丁目ごとの、歩いて' + state.minutes + '分で届く施設数。人が住む ' + living.length + ' 町丁目を' +
+    root.attr('aria-label', '町丁目ごとの、' + WORDS.verb + state.minutes + '分で届く施設数。人が住む ' + living.length + ' 町丁目を' +
       (desc ? '多い順' : '少ない順') + 'に左から並べ、点が町内の中央値、線が最小から最大です。' +
       (first ? 'いちばん多いのは ' + first.name + '（中央値 ' + fmtMedian(first.median) + '）、いちばん少ないのは ' + last.name + '（中央値 ' + fmtMedian(last.median) + '）。' : '') +
       (nopop.length ? '右端に、人口 0 の ' + nopop.length + ' 町丁目をまとめています。' : '') +
@@ -2369,6 +2451,7 @@
   }
 
   function setView(view) {
+    if (view === 'blocks' && !(city && city.views && city.views.blocks)) return;     // この自治体には町丁目の比較がない
     if (view === 'blocks' && state.view === 'blocks') view = state.blocksFrom;     // 町丁目の比較でもう一度押すと、入る前の視点へ戻る
     if (view !== state.view) setState({ view });
   }
@@ -2472,7 +2555,11 @@
 
   function start() {
     bindInputs();
-    load().then(() => {
+    // cities.json → 選んだ自治体の city.json → その自治体のデータ
+    loadJSON(CITIES_URL).then((cities) => {
+      const id = pickCityId(cities);
+      return loadJSON(dataUrl(id, 'city')).then((cfg) => applyCity(cfg, id));
+    }).then(load).then(() => {
       buildMap();
       buildFilter();
       buildSubjectiveControls();
@@ -2502,7 +2589,8 @@
     getTransform: () => transform,
     placeStats,
     applyCamera,
-    constants: { M_PER_DEG_LON, M_PER_DEG_LAT, SPEED_M_PER_MIN }
+    get city() { return city; },
+    get constants() { return { M_PER_DEG_LON, M_PER_DEG_LAT, SPEED_M_PER_MIN }; }
   };
 
   start();

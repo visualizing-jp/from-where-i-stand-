@@ -17,7 +17,9 @@ const root = path.resolve(__dirname, '..', '..');
 const KW = require(path.join(root, 'site', 'walk.js'));
 const outPath = process.argv[2] || path.join(root, 'scripts', 'verify', 'out', 'js.json');
 
-const read = (f) => JSON.parse(fs.readFileSync(path.join(root, 'site', 'data', f), 'utf8'));
+const read = (f) => JSON.parse(fs.readFileSync(path.join(root, 'site', 'data', 'koto', f), 'utf8'));
+const city = read('city.json');
+const REF_LAT = city.lat0;      // 距離の換算に使う緯度。walk.js の createGraph・buildGrid・distM に渡す
 const walk = read('walk.json');
 const facs = read('facilities.json');
 const blocks = read('blocks.geojson');
@@ -26,14 +28,14 @@ const ORIGIN_BLOCKS = ['亀戸二丁目', '大島六丁目', '北砂五丁目', 
   '南砂二丁目', '豊洲五丁目', '東雲一丁目', '有明一丁目'];
 const POINT = { name: '経度139.81088・緯度35.66534', lon: 139.81088, lat: 35.66534 };
 const MINUTES = [5, 10, 15];
-const SPEED = KW.SPEED_M_PER_MIN;
+const SPEED = city.travel.mPerMin;
 const GRID_MAX_M = 1200;
 const EXT_MARGIN_M = 2.0;
 const EXT_M = GRID_MAX_M + EXT_MARGIN_M;
 
 const finiteOrNull = (x) => (Number.isFinite(x) ? x : null);
 
-const graph = KW.createGraph(walk);
+const graph = KW.createGraph(walk, { refLat: REF_LAT });
 const snap = KW.snapFacilities(graph, facs);
 
 // ---- 7: 施設の候補ノード（CSR を施設ごとの配列にほどく） ----
@@ -76,7 +78,7 @@ for (const pt of pts) {
 
   const cext = {};
   for (let i = 0; i < facs.length; i++) {
-    const d = KW.distM(pt.lon, pt.lat, facs[i].lon, facs[i].lat);
+    const d = KW.distM(pt.lon, pt.lat, facs[i].lon, facs[i].lat, REF_LAT);
     if (d <= EXT_M) cext[facs[i].id] = d;
   }
   circleExt[pt.name] = cext;
@@ -95,7 +97,7 @@ for (const pt of pts) {
     o.walkM[String(min)] = wm;
     const cids = [];
     for (let i = 0; i < facs.length; i++) {
-      if (KW.distM(pt.lon, pt.lat, facs[i].lon, facs[i].lat) <= lim) cids.push(facs[i].id);
+      if (KW.distM(pt.lon, pt.lat, facs[i].lon, facs[i].lat, REF_LAT) <= lim) cids.push(facs[i].id);
     }
     o.circle[String(min)] = cids.sort((a, b) => a - b);
   }
@@ -103,7 +105,7 @@ for (const pt of pts) {
 }
 
 // ---- 4: 格子 ----
-const grid = KW.buildGrid(blocks, 100);
+const grid = KW.buildGrid(blocks, city.gridStepM, { refLat: REF_LAT });
 const n = grid.lon.length;
 
 // ---- 5: 格子点ごとの届く施設 ----
@@ -207,7 +209,7 @@ for (const cd of bsConds) {
 
 const out = {
   impl: 'js',
-  constants: { M_PER_DEG_LON: KW.M_PER_DEG_LON, M_PER_DEG_LAT: KW.M_PER_DEG_LAT, SPEED },
+  constants: { M_PER_DEG_LON: KW.mPerDegLon(REF_LAT), M_PER_DEG_LAT: KW.M_PER_DEG_LAT, SPEED },
   fac: facCand,
   origins,
   walk_ext: walkExt,

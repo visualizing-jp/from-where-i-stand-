@@ -92,13 +92,13 @@ CAT_LABEL = {"all": "全大区分", "kosodate": "子育てだけ", "none": "大�
 
 # ---------------------------------------------------------------- 独立の計算（アプリとは別の書き方）
 
-with open(ROOT + "site/data/blocks.geojson", encoding="utf-8") as _fp:
+with open(ROOT + "site/data/koto/blocks.geojson", encoding="utf-8") as _fp:
     GEO = json.load(_fp)["features"]
 BLOCKS = [f["properties"] for f in GEO]
 NB = len(BLOCKS)
 KEY_INDEX = {b["key"]: i for i, b in enumerate(BLOCKS)}
 NAME_INDEX = {b["name"]: i for i, b in enumerate(BLOCKS)}
-with open(ROOT + "site/data/facilities.json", encoding="utf-8") as _fp:
+with open(ROOT + "site/data/koto/facilities.json", encoding="utf-8") as _fp:
     FAC = json.load(_fp)
 CAT_TOTAL = {}
 for _f in FAC:

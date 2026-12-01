@@ -1,0 +1,51 @@
+{
+  "id": "koto",
+  "name": "江東区",
+  "title": "江東区の公共施設　俯瞰と主観",
+  "words": {
+    "resident": "区民",
+    "inside": "区内",
+    "whole": "区全体",
+    "outside": "区外",
+    "border": "区境"
+  },
+  "lat0": 35.65,
+  "travel": {
+    "mode": "walk",
+    "label": "徒歩",
+    "verb": "歩いて",
+    "minutes": [5, 10, 15],
+    "defaultMinutes": 10,
+    "mPerMin": 80,
+    "note": "80 m を1分として計算（年代によらず同じ）"
+  },
+  "categories": ["公園・河川", "教育", "地域振興", "福祉", "防災", "スポーツ", "住宅", "区役所ほか", "文化観光", "子育て", "保健衛生", "交通", "環境"],
+  "neighborLabels": ["中央区", "港区", "墨田区", "江戸川区", "品川区", "台東区", "大田区"],
+  "presets": [
+    { "name": "亀戸二丁目" },
+    { "name": "大島六丁目" },
+    { "name": "北砂五丁目" },
+    { "name": "東陽四丁目" },
+    { "name": "門前仲町一丁目" },
+    { "name": "南砂二丁目" },
+    { "name": "豊洲五丁目" },
+    { "name": "東雲一丁目" },
+    { "name": "有明一丁目" }
+  ],
+  "population": {
+    "method": "blocks",
+    "age": true,
+    "note": "令和2年国勢調査の人口。町丁目内は均等とみなした推計",
+    "noteAge": "令和2年国勢調査（年齢不詳を除く）。町丁目内は均等とみなした推計"
+  },
+  "views": {
+    "blocks": true
+  },
+  "sources": [
+    { "label": "施設", "name": "江東区「公共施設一覧」", "url": "https://catalog.data.metro.tokyo.lg.jp/dataset/t131083d0000000024", "after": "（CC BY 4.0）を加工" },
+    { "label": "町丁目の境界と人口", "name": "政府統計の総合窓口（e-Stat）", "url": "https://www.e-stat.go.jp/", "after": "令和2年国勢調査を加工" },
+    { "label": "周辺の市区町村の境界", "name": "国土数値情報（行政区域）", "url": "https://nlftp.mlit.go.jp/ksj/", "after": "を加工" },
+    { "label": "道", "name": "© OpenStreetMap contributors", "url": "https://www.openstreetmap.org/copyright", "after": "（ODbL）" }
+  ],
+  "gridStepM": 100
+}

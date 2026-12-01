@@ -8,7 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const WALK_PATH = path.join(__dirname, '..', 'site', 'walk.js');
-const BLOCKS_PATH = path.join(__dirname, '..', 'site', 'data', 'blocks.geojson');
+const BLOCKS_PATH = path.join(__dirname, '..', 'site', 'data', 'koto', 'blocks.geojson');
 const KotoWalk = require(WALK_PATH);
 const { M_PER_DEG_LON, M_PER_DEG_LAT } = KotoWalk;
 
@@ -1541,7 +1541,7 @@ test('blockStats：countReach の結果と組み合わせた手計算、入力�
 
 // ------------------------------------------------------------------ 実データ（blocks.geojson・walk.json・facilities.json）
 
-const DATA_DIR = path.join(__dirname, '..', 'site', 'data');
+const DATA_DIR = path.join(__dirname, '..', 'site', 'data', 'koto');
 let realCache = null;
 function realData() {
   if (!realCache) {
@@ -1972,4 +1972,129 @@ test('速度の目安：ノード約6万・辺約7万で、locate・reachFrom（
   // 緩い上限（遅すぎる実装の検出だけが目的。環境の差で落ちない値にしてある）
   assert.ok(median < 50, `reachFrom の中央値 ${median} ms`);
   assert.ok(gridMs < 60000, `gridReach ${gridMs} ms`);
+});
+
+// ------------------------------------------------------------------ 距離の換算に使う緯度（refLat。city.json の lat0）
+
+/** refLat での直線距離（refLat は distM の第5引数）で求める、総当たりの候補ノード。bruteLocate の refLat つき。 */
+function bruteLocateAt(g, lon, lat, refLat) {
+  const all = [];
+  let d0 = Infinity;
+  for (let i = 0; i < g.nodeCount; i++) {
+    const d = KotoWalk.distM(lon, lat, g.lon(i), g.lat(i), refLat);
+    all.push([i, d]);
+    if (d < d0) d0 = d;
+  }
+  if (!(d0 <= 150)) return { nodes: [], d0: Infinity };
+  const radius = Math.min(d0 + 20, 150);
+  return { nodes: all.filter(([, d]) => d <= radius).sort((a, b) => a[1] - b[1] || a[0] - b[0]), d0 };
+}
+
+test('refLat：mPerDegLon と distM。渡さないときは 35.65 度のまま', () => {
+  assert.equal(KotoWalk.DEFAULT_REF_LAT, 35.65);
+  assert.equal(KotoWalk.mPerDegLon(), M_PER_DEG_LON);
+  assert.equal(KotoWalk.mPerDegLon(undefined), M_PER_DEG_LON);
+  assert.equal(KotoWalk.mPerDegLon(null), M_PER_DEG_LON);
+  assert.equal(KotoWalk.mPerDegLon(35.65), M_PER_DEG_LON);
+  assert.equal(KotoWalk.mPerDegLon(0), 111320);
+  assertClose(KotoWalk.mPerDegLon(33.98), 111320 * Math.cos(33.98 * Math.PI / 180), 1e-9);
+  assert.ok(KotoWalk.mPerDegLon(33.98) > M_PER_DEG_LON, '緯度が低いほど経度1度は長い');
+  for (const bad of [91, -90.5, NaN, Infinity, 'abc']) assert.throws(() => KotoWalk.mPerDegLon(bad), RangeError, String(bad));
+
+  // distM：第5引数なし = 35.65 度、あり = その緯度の式
+  assert.equal(KotoWalk.distM(139.7, 35.6, 139.701, 35.602), KotoWalk.distM(139.7, 35.6, 139.701, 35.602, 35.65));
+  const m33 = KotoWalk.mPerDegLon(33.98);
+  assertClose(KotoWalk.distM(134.0, 33.98, 134.001, 33.982, 33.98), Math.hypot(0.001 * m33, 0.002 * M_PER_DEG_LAT), 1e-9);
+  // 南北だけの距離は、緯度によらない
+  assert.equal(KotoWalk.distM(134, 33.98, 134, 33.99, 33.98), KotoWalk.distM(134, 33.98, 134, 33.99));
+});
+
+test('refLat：createGraph は渡した緯度で距離を換算する（locate・nearest が総当たりと一致）。渡さないと従来どおり', () => {
+  const s = randomGeometric(120, 3000, 3, 77);
+  const json = makeWalkJson(s.nodes, s.edges);
+
+  const gDefault = KotoWalk.createGraph(json);
+  assert.equal(gDefault.refLat, 35.65);
+  assert.equal(gDefault.mPerDegLon, M_PER_DEG_LON);
+  const gExplicit = KotoWalk.createGraph(json, { refLat: 35.65 });
+  const gOther = KotoWalk.createGraph(json, { refLat: 33.98 });
+  assert.equal(gOther.refLat, 33.98);
+  assert.equal(gOther.mPerDegLon, KotoWalk.mPerDegLon(33.98));
+  assert.equal(KotoWalk.createGraph(json, {}).mPerDegLon, M_PER_DEG_LON, 'options に refLat がなければ既定');
+
+  const r = rng(5);
+  let differ = 0;
+  for (let i = 0; i < 300; i++) {
+    const p = mToLonLat(r() * 3300 - 150, r() * 3300 - 150);
+    const a = gDefault.locate(p.lon, p.lat), b = gExplicit.locate(p.lon, p.lat);
+    assert.deepEqual(Array.from(a.nodes), Array.from(b.nodes), '既定と 35.65 の明示は同じ');
+    assert.deepEqual(Array.from(a.offsetM), Array.from(b.offsetM));
+    assert.equal(a.nearestM, b.nearestM);
+
+    const want = bruteLocateAt(gOther, p.lon, p.lat, 33.98);
+    const got = gOther.locate(p.lon, p.lat);
+    assert.deepEqual(Array.from(got.nodes), want.nodes.map(([v]) => v), `点 ${i}`);
+    for (let k = 0; k < want.nodes.length; k++) assertClose(got.offsetM[k], want.nodes[k][1], 1e-3);
+    assert.equal(got.nearestM, want.d0);
+    const near = gOther.nearest(p.lon, p.lat, 150);
+    if (want.nodes.length) assert.equal(near.node, want.nodes[0][0]);
+    else assert.equal(near.node, -1);
+    if (a.nearestM !== got.nearestM) differ++;
+  }
+  assert.ok(differ > 100, `緯度を変えると距離が変わる（${differ} 点）`);
+
+  // 辺の長さ（道沿いの距離）は緯度に関係しない
+  const loc = gDefault.locate(mToLonLat(0, 0).lon, mToLonLat(0, 0).lat);
+  const locO = gOther.locate(mToLonLat(0, 0).lon, mToLonLat(0, 0).lat);
+  if (loc.nodes.length && locO.nodes.length && loc.nodes[0] === locO.nodes[0]) {
+    const a = gDefault.reachFrom(loc1(loc.nodes[0], 0), 1e9), b = gOther.reachFrom(loc1(loc.nodes[0], 0), 1e9);
+    assert.deepEqual(Array.from(a.dist), Array.from(b.dist));
+  }
+  for (const bad of [{ refLat: 100 }, { refLat: NaN }]) assert.throws(() => KotoWalk.createGraph(json, bad), RangeError);
+});
+
+test('refLat：buildGrid は渡した緯度で格子の間隔を決める。渡さないと従来どおり', () => {
+  const sq = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+  const geo = {
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', properties: { pop: 1000, cx: 134.01, cy: 33.99 }, geometry: { type: 'Polygon', coordinates: [sq(134.0, 33.98, 134.02, 34.0)] } }]
+  };
+  const gDefault = KotoWalk.buildGrid(geo, 100);
+  const gExplicit = KotoWalk.buildGrid(geo, 100, { refLat: 35.65 });
+  assert.deepEqual(Array.from(gDefault.lon), Array.from(gExplicit.lon));
+  assert.deepEqual(Array.from(gDefault.lat), Array.from(gExplicit.lat));
+  assert.deepEqual(Array.from(gDefault.weight), Array.from(gExplicit.weight));
+  assert.deepEqual(Array.from(KotoWalk.buildGrid(geo, 100, {}).lon), Array.from(gDefault.lon));
+
+  const gOther = KotoWalk.buildGrid(geo, 100, { refLat: 33.98 });
+  const lons = Array.from(new Set(Array.from(gOther.lon))).sort((a, b) => a - b);
+  assert.ok(lons.length > 5);
+  for (let i = 1; i < lons.length; i++) assertClose(lons[i] - lons[i - 1], 100 / KotoWalk.mPerDegLon(33.98), 1e-9);
+  const lonsD = Array.from(new Set(Array.from(gDefault.lon))).sort((a, b) => a - b);
+  assertClose(lonsD[1] - lonsD[0], 100 / M_PER_DEG_LON, 1e-9);
+  assert.ok(lons[1] - lons[0] < lonsD[1] - lonsD[0], '緯度が低いほど経度1度は長いので、同じ 100 m でも度で測った間隔は小さい');
+  assertClose(gOther.weight.reduce((a, b) => a + b, 0), 1000, 1e-9);
+  assert.throws(() => KotoWalk.buildGrid(geo, 100, { refLat: 120 }), RangeError);
+});
+
+test('refLat：実データに city.json の lat0 を渡した結果は、渡さない結果と一致する（江東区は 35.65）', () => {
+  const { blocks, walkJson, facilities, graph, grid, gr } = realData();
+  const city = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'city.json'), 'utf8'));
+  assert.equal(city.lat0, KotoWalk.DEFAULT_REF_LAT);
+  assert.equal(city.travel.mPerMin, KotoWalk.SPEED_M_PER_MIN);
+  const g2 = KotoWalk.createGraph(walkJson, { refLat: city.lat0 });
+  const grid2 = KotoWalk.buildGrid(blocks, city.gridStepM, { refLat: city.lat0 });
+  assert.equal(grid2.lon.length, grid.lon.length);
+  assert.deepEqual(Array.from(grid2.lon), Array.from(grid.lon));
+  assert.deepEqual(Array.from(grid2.lat), Array.from(grid.lat));
+  assert.deepEqual(Array.from(grid2.weight), Array.from(grid.weight));
+  const snap2 = KotoWalk.snapFacilities(g2, facilities);
+  const maxM = Math.max(...city.travel.minutes) * city.travel.mPerMin;
+  const gr2 = KotoWalk.gridReach(g2, snap2, grid2, maxM);
+  assert.equal(gr2.maxM, gr.maxM);
+  assert.deepEqual(Array.from(gr2.start), Array.from(gr.start));
+  assert.deepEqual(Array.from(gr2.fac), Array.from(gr.fac));
+  assert.deepEqual(Array.from(gr2.m), Array.from(gr.m));
+  assert.deepEqual(Array.from(gr2.ok), Array.from(gr.ok));
+  assert.ok(graph.nodeCount === g2.nodeCount);
 });
