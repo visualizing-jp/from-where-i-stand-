@@ -12,7 +12,7 @@
 <body data-view="overview">
 
 <header class="top">
-  <h1>江東区の公共施設　俯瞰と主観</h1>
+  <h1>公共施設　俯瞰と主観</h1>   <!-- 自治体ごとの見出しは、app.js が city.json の title で置き換える。自治体が2つ以上あるときは、自治体名を <select id="city-select"> にする -->
   <div class="switch" role="group" aria-label="視点の切り替え">
     <button type="button" id="btn-overview" data-view="overview" aria-pressed="true">俯瞰視点<kbd aria-hidden="true">1</kbd></button>
     <button type="button" id="btn-subjective" data-view="subjective" aria-pressed="false">主観視点<kbd aria-hidden="true">2</kbd></button>
@@ -34,9 +34,14 @@
       </div>
       <div class="bar-row">
         <span class="bar-hint bar-click">地図をクリックしても選べます</span>
-        <span class="bar-label">徒歩</span>
-        <div id="subj-minute-btns" class="minutes" role="group" aria-label="徒歩の分数"></div>
-        <span class="bar-hint"><span class="nb">80 m を1分として計算</span><span class="nb nb-age">（年代によらず同じ）</span></span>
+        <!-- 手段の切り替え（city.json に travels が2つ以上あるときだけ。app.js がボタンを作って出す）。分数の前 -->
+        <span class="bar-mode" id="subj-mode" hidden>
+          <span class="bar-label">手段</span>
+          <div id="subj-mode-btns" class="minutes modes" role="group" aria-label="手段"></div>
+        </span>
+        <span class="bar-label" id="subj-travel-label"></span>
+        <div id="subj-minute-btns" class="minutes" role="group" aria-label="分数"></div>
+        <span class="bar-hint" id="subj-travel-note"></span>   <!-- 移動の手段の名前と注記（「徒歩」「80 m を1分として計算」など）は、app.js が city.json の travel から入れる -->
         <!-- 町丁目の比較：地図の場所に出すものの切り替え（地図｜チャート）。徒歩の分数の後ろ。町丁目の比較のときだけ出す -->
         <span class="bar-display" id="blocks-display">
           <span class="bar-label">表示</span>
@@ -49,12 +54,12 @@
     </div>
 
     <div id="map" class="map">
-      <svg id="map-svg" role="img" aria-label="江東区の地図。町丁目と公共施設の位置を示します。"></svg>
+      <svg id="map-svg" role="img" aria-label="地図。町丁目と公共施設の位置を示します。"></svg>
       <div id="tooltip" class="tooltip" hidden></div>
       <div class="zoom-ctl" role="group" aria-label="地図の拡大と移動">
         <button type="button" id="zoom-in" aria-label="拡大">＋</button>
         <button type="button" id="zoom-out" aria-label="縮小">－</button>
-        <button type="button" id="zoom-reset" aria-label="区全体を表示">全体</button>
+        <button type="button" id="zoom-reset" aria-label="全体を表示">全体</button>
         <button type="button" id="labels-toggle" aria-pressed="true" title="地名の表示と非表示（L キー）">地名</button>
       </div>
       <p id="map-guide" class="map-guide" hidden>地図をクリックして地点を選ぶ</p>
@@ -68,12 +73,7 @@
     </div>
 
     <footer class="source" id="source" aria-label="出典">
-      <ul>
-        <li>施設：<a href="https://catalog.data.metro.tokyo.lg.jp/dataset/t131083d0000000024" target="_blank" rel="noopener">江東区「公共施設一覧」</a>（CC BY 4.0）を加工</li>
-        <li>町丁目の境界と人口：<a href="https://www.e-stat.go.jp/" target="_blank" rel="noopener">政府統計の総合窓口（e-Stat）</a>令和2年国勢調査を加工</li>
-        <li>周辺の市区町村の境界：<a href="https://nlftp.mlit.go.jp/ksj/" target="_blank" rel="noopener">国土数値情報（行政区域）</a>を加工</li>
-        <li>道：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL）</li>
-      </ul>
+      <ul id="source-list"></ul>   <!-- 出典の行は、app.js が city.json の sources から作る -->
     </footer>
   </div>
 
@@ -87,6 +87,8 @@
       <p class="headline" id="headline-figure" aria-live="polite"><span class="num" id="headline-num">0</span><span class="unit">施設</span></p>
       <p class="sub" id="headline-sub"></p>
       <p class="subj-message" id="headline-msg" hidden></p>
+      <!-- 主観視点：もう一方の手段の数（「歩いて10分なら 2 施設」。手段が2つ以上のときだけ） -->
+      <p class="other-mode" id="headline-other" hidden></p>
       <!-- 主観視点：円との比較（文だけ。地図の記号の凡例は地図の左下 #subj-legend） -->
       <div id="sec-circle" class="sec-circle" aria-label="直線距離の円との比較" hidden></div>
     </section>
@@ -94,7 +96,7 @@
     <!-- 主観視点：タブ。状態は state.panelTab（'reach' | 'compare'）。地点が未選択・歩ける道がないときは出さない -->
     <div id="panel-tabs" class="ptabs" role="tablist" aria-label="パネルの表示" hidden>
       <button type="button" role="tab" id="ptab-reach" aria-selected="true" aria-controls="ppanel-reach" tabindex="0">届く施設</button>
-      <button type="button" role="tab" id="ptab-compare" aria-selected="false" aria-controls="ppanel-compare" tabindex="-1">区内全体との比較</button>
+      <button type="button" role="tab" id="ptab-compare" aria-selected="false" aria-controls="ppanel-compare" tabindex="-1">全体との比較</button>
     </div>
 
     <!-- タブ「届く施設」：絞り込み（主観視点のときだけ、app.js が #sec-filter をここへ移す）と、届く施設の一覧 -->
@@ -106,7 +108,7 @@
     <!-- タブ「区内全体との比較」：数える対象の1行と、比較（骨組みは app.js が作る） -->
     <div id="ppanel-compare" class="ppanel ppanel-compare" role="tabpanel" aria-labelledby="ptab-compare" hidden>
       <p id="compare-target" class="compare-target"></p>
-      <section id="subj-compare" class="sec sec-compare" aria-label="区内全体との比較" hidden></section>
+      <section id="subj-compare" class="sec sec-compare" aria-label="全体との比較" hidden></section>
     </div>
 
     <!-- 絞り込み：両方の視点で共通（ボタンは1組だけ）。俯瞰は横棒つきの一覧、主観は小さなボタンの折り返し。
@@ -122,6 +124,9 @@
       <ul id="filter-list" class="filter-list"></ul>
     </section>
 
+    <!-- 俯瞰視点：データの注意（city.json に notes があるときだけ。大区分の一覧の下に常に出す。中身は app.js が作る） -->
+    <section id="city-notes-list" class="sec sec-citynotes" aria-label="このデータの注意" hidden></section>
+
     <!-- 俯瞰視点：地点の案内 -->
     <section id="sec-note" class="sec sec-note">
       <p id="overview-note" class="note"></p>
@@ -129,7 +134,7 @@
 
     <!-- 町丁目の比較：絞り込みは折りたたんで1行（既定は閉じている）。開くと #sec-filter がこの中に入る -->
     <details id="blocks-filter" class="fold" hidden>
-      <summary><span id="blocks-filter-summary">施設の大区分：すべて（13）</span></summary>
+      <summary><span id="blocks-filter-summary">施設の大区分</span></summary>
       <div id="blocks-filter-body" class="fold-body"></div>
     </details>
 
@@ -146,13 +151,16 @@
       <details id="blocks-notes" class="fold fold-small">
         <summary>この数字の注意</summary>
         <ul class="fold-body">
-          <li>区外の施設は数えていないので、区境の町は実際より少なく出ます</li>
+          <li id="blocks-note-outside"></li>
           <li>行を選ぶと、町の代表点の主観視点に移ります。代表点の数は、中央値と同じとは限りません</li>
         </ul>
       </details>
       <p id="blocks-msg" class="subj-message" role="status" hidden></p>
       <ul id="blocks-ul" class="blocks-ul" aria-label="町丁目の一覧（中央値の順）"></ul>
     </section>
+
+    <!-- 主観視点：データの注意（city.json に notes があるときだけ。パネルの最後の折りたたみ、既定は閉じている。中身は app.js が作る） -->
+    <details id="city-notes" class="fold fold-small fold-citynotes" hidden></details>
 
   </aside>
 </main>
