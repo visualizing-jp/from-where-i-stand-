@@ -254,3 +254,64 @@ KotoWalk.blockStats(grid, ok, counts, blockCount) -> {n: Int32Array, min: Float6
 
 
 町丁目の比較では、`KotoWalk.blockStats(grid, gridReach.ok, KotoWalk.countReach(gridReach, facMask, 分数 × 徒歩の速さ（city.json の travel.mPerMin）), 町丁目の数)` を使います。
+
+## 車の物差し（神山町で使う。江東区の結果は変えない）
+
+移動の手段が車のとき（city.json の `travel.mode` が `car`）は、道の種類ごとに速さが違うので、届くかどうかを距離ではなく所要時間で数えます。計算の形（候補ノードによる結びつけ、最短経路、比較は「≤」）は徒歩と同じで、足し合わせる量を「距離（m）」から「費用」に広げます。費用は、徒歩では距離（m）、車では所要時間（秒）です。
+
+### site/data/<id>/net.json（車の道のネットワーク）
+walk.json と同じ形に、辺ごとの所要時間を足したものです。OpenStreetMap 由来のデータだけを入れます。
+
+```json
+{"meta": {"source": "© OpenStreetMap contributors", "license": "ODbL 1.0", "license_url": "https://opendatacommons.org/licenses/odbl/1-0/", "osm_base": "...", "max_edge_m": 40, "cost": "seconds",
+          "speeds_kmh": {"trunk": 40, "primary": 35, "secondary": 30, "tertiary": 30, "unclassified": 20, "residential": 20, "service": 15, "track": 10}, "nodes": 0, "edges": 0},
+ "lon0": 134.2, "lat0": 33.88, "q": 0.000001,
+ "xy": [x0, y0, ...],
+ "e": [u0, v0, d0, ...],
+ "t": [t0, t1, ...]}
+```
+
+- `xy`、`e` は walk.json と同じです（`d` は辺の長さ、デシメートル単位の整数）。
+- `t` は辺ごとの所要時間（0.1 秒単位の整数、1以上）で、`e` の辺と同じ順です。所要時間 = 長さ ÷ その道の種類の速さ。`*_link` は元の種別と同じ速さです。
+- 車が通れない道（footway、path、steps、pedestrian、cycleway、`access=no`・`private`、`motor_vehicle=no`）は入れません。
+- 町の外にも、町の外接矩形から 2 km の範囲の道を入れます（町の外を回る経路を数えるため）。最大の連結成分だけを残します。
+
+### city.json の travel（車のとき）
+```json
+"travel": {"mode": "car", "label": "車", "verb": "車で", "minutes": [10, 15, 20], "defaultMinutes": 15,
+           "accessKmh": 20, "circleKmh": 40, "snapMaxM": 300,
+           "note": "国道は時速 40 km、県道は 30〜35 km、集落への細い町道は 20 km と仮定（国の道路交通センサスの徳島県・山間部の値をもとに設定）"}
+```
+- `accessKmh`：地点・施設から道までの直線部分を進む速さ（道に出るまで、道から建物まで）。
+- `circleKmh`：直線距離の円の半径を決める速さ（半径 = 分数 × circleKmh。いちばん速い道の速さ）。
+- `snapMaxM`：道に結びつける直線距離の上限（徒歩の 150 m に当たる値。山あいでは建物から道までが遠いので 300 m）。候補ノードの条件は min(d0 + 20, snapMaxM) m 以内です。
+
+### site/walk.js の広げ方
+```
+KotoWalk.createGraph(netJson, options) -> graph     // options = {refLat, accessMPerSec, snapMaxM}（どれも省略可）
+    // netJson に t があれば、辺の費用は所要時間（秒 = t × 0.1）。なければ距離（m = d × 0.1）で、これまでと同じ
+    // graph.costUnit = 'seconds' | 'meters'
+    // accessMPerSec：直線部分の速さ（m/秒）。費用が秒のとき、候補ノードへの直線距離 ÷ accessMPerSec を直線部分の費用にする
+    //   （費用が秒で accessMPerSec を渡さないときは TypeError）。費用が距離のときは使わない
+    // snapMaxM：結びつけの直線距離の上限（省くと 150）
+  graph.locate(lon, lat) -> {nodes, offsetM, offsetCost, nearestM}
+    // offsetCost：候補ノードへの直線部分の費用（距離のときは offsetM と同じ値、秒のときは offsetM ÷ accessMPerSec）
+  graph.reachFrom(loc, maxCost) -> {dist, reached}       // dist と maxCost は費用の単位（m または秒）
+  graph.reachedSegments(dist, maxCost)
+KotoWalk.snapFacilities(graph, facilities) -> {start, node, offsetM, offsetCost}
+KotoWalk.facilityMetersFromDist(snap, dist, maxCost) -> Float32Array   // 名前はそのままで、費用の単位の値を返す（別名 facilityCostFromDist を足す）
+KotoWalk.gridReach(graph, snap, grid, maxCost)          // m は費用の単位。maxM は maxCost と同じ値を両方の名前で持つ
+KotoWalk.countReach(gridReach, facMask, limitCost)
+```
+- 費用が距離のとき（`t` のない walk.json）は、これまでの結果と1ビットも変わらないこと。
+
+### 人口の置き方がメッシュのとき（city.json の population.method が mesh）
+- `site/data/<id>/mesh.json`：`{"meta": {...}, "size_m": 250, "cells": [[メッシュコード, 中心の経度, 中心の緯度, 人口], ...]}`。人が住むメッシュ（人口 1 以上）で、中心が自治体の中にあるものだけです。
+- 区内全体との比較の地点は、格子点の代わりにメッシュの中心を使い、重みはそのメッシュの人口です。
+```
+KotoWalk.gridFromMesh(meshJson, blocksGeojson) -> {lon, lat, block, weight}
+    // buildGrid と同じ形。block は、中心を含む区域（blocksGeojson.features の番号。どれにも入らなければ -1）。weight は人口
+KotoWalk.gridReach(...) の weight：grid.block に -1 を含む、または grid.fixedWeight が true のときは、町丁目ごとの配り直しをせず、
+    ok = 1 の点は grid.weight のまま、ok = 0 の点は 0 にする（gridFromMesh は fixedWeight: true を付けて返す）
+```
+- 道に結びつけられないメッシュ（ok = 0）の人口は、比較に入りません。その人数を画面の注記に出せるよう、`gridReach` の結果から数えます。
